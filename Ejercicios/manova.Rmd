@@ -1,0 +1,705 @@
+---
+title: "¿El cupo y el estado de pago distinguen a los clientes?"
+subtitle: "Dos análisis MANOVA: tamaño de las diferencias, perfiles y decisiones"
+author: |
+  Juan Pablo Mosquera Marin - 20221020026
+  Ana Laura Morcote Chacon - 20221020010
+  Hana Sofia Pinilla Manrique - 20221020092
+  Juan David Amaya Patiño - 20221020057
+date: "2026-12-03"
+output:
+  html_document:
+    theme: cosmo
+    toc: true
+    toc_float: true
+    toc_depth: 2
+    self_contained: true
+    code_download: false
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = FALSE, message = FALSE, warning = FALSE,
+                     fig.width = 10, fig.height = 5.8, fig.align = "center",
+                     dpi = 150, out.width = "100%", cache = FALSE)
+paquetes <- c("ggplot2", "dplyr", "tidyr", "scales", "knitr", "MASS")
+faltantes <- paquetes[!vapply(paquetes, requireNamespace, logical(1), quietly = TRUE)]
+if (length(faltantes)) stop("Instale antes de tejer: ", paste(faltantes, collapse = ", "))
+library(ggplot2)
+library(dplyr)
+library(tidyr)
+options(scipen = 6)
+fmt <- function(x, dig = 1) formatC(x, format = "f", digits = dig,
+                                   big.mark = ".", decimal.mark = ",")
+fp <- function(x) ifelse(x < 0.001, "< 0,001", fmt(x, 3))
+tabla <- function(x, caption = NULL, digits = 1) {
+  cat("\n\n<div class='tabla-scroll'>\n")
+  print(knitr::kable(x, format = "html", row.names = FALSE, escape = TRUE,
+                    caption = caption, digits = digits,
+                    format.args = list(big.mark = ".", decimal.mark = ",")))
+  cat("\n</div>\n\n")
+}
+paleta <- c("#0072B2", "#D55E00", "#009E73", "#7B4AB0", "#555555")
+envolver <- function(x) vapply(x, function(s) paste(strwrap(s, 18), collapse = "\n"), "")
+theme_set(theme_minimal(base_size = 13) +
+            theme(plot.title = element_text(face = "bold", size = 16),
+                  plot.subtitle = element_text(size = 11),
+                  legend.position = "bottom", legend.title = element_blank(),
+                  panel.grid.minor = element_blank(),
+                  plot.margin = margin(12, 18, 12, 12)))
+```
+
+<style>
+.main-container { max-width: 1120px; }
+body { font-size: 16px; line-height: 1.6; color: #243447; }
+h1, h2, h3 { color: #174b70; }
+h1 { margin-top: 38px; }
+.tabla-scroll { overflow-x: auto; margin: 18px 0; }
+table { width: 100%; font-size: 14px; }
+th { background: #eaf1f7; }
+th, td { padding: 8px 10px !important; }
+caption { color: #34495e; font-weight: 600; }
+blockquote { background: #f1f6fa; border-left: 4px solid #0072B2; font-size: 16px; }
+</style>
+
+# 1. Qué necesita saber el banco
+
+El banco quiere orientar la revisión de su cartera. Comparamos, **por separado**, los cuatro grupos de cupo y los cinco estados de pago de septiembre. La pregunta es si sus clientes difieren en facturación y abonos, y si esas diferencias bastan para tomar decisiones individuales.
+
+Seguimos las preguntas de las secciones 1 a 11 del ejemplo de clase: **¿hay diferencias?, ¿son grandes?, ¿separan a las personas?** También distinguimos el nivel general del perfil y contamos los errores de una decisión basada solo en el grupo.
+
+Este es un diagnóstico de los clientes observados en 2005. Tener más facturación o pagar montos mayores no significa, por sí solo, ser mejor cliente ni tener más riesgo.
+
+# 2. Datos y grupos
+
+```{r preparar, include=FALSE}
+# Buscar la raíz desde la carpeta de tejido, sin depender de una ruta personal.
+buscar_raiz <- function(inicio = getwd()) {
+  p <- normalizePath(inicio, winslash = "/", mustWork = TRUE)
+  repeat {
+    if (file.exists(file.path(p, "DATASET", "datos_credit.csv"))) return(p)
+    padre <- dirname(p)
+    if (identical(padre, p)) stop("No se encuentra DATASET/datos_credit.csv.")
+    p <- padre
+  }
+}
+raiz <- buscar_raiz()
+archivo <- file.path(raiz, "DATASET", "datos_credit.csv")
+base <- read.csv(archivo, check.names = FALSE, fileEncoding = "UTF-8")
+necesarias <- c("LIMIT_BAL", "AGE", "PAY_0", paste0("BILL_AMT", 1:6),
+               paste0("PAY_AMT", 1:6), "default payment next month")
+stopifnot(all(necesarias %in% names(base)))
+stopifnot(all(vapply(base[necesarias], is.numeric, logical(1))))
+base$fila_csv <- seq_len(nrow(base)) # Fila de datos, excluyendo el encabezado; no es ID original.
+stopifnot(all(base$LIMIT_BAL[!is.na(base$LIMIT_BAL)] > 0),
+          all(base$PAY_0[!is.na(base$PAY_0)] %in% c(-2:9)),
+          all(base[["default payment next month"]][!is.na(base[["default payment next month"]])] %in% 0:1))
+stopifnot(all(as.matrix(base[paste0("PAY_AMT", 1:6)]) >= 0, na.rm = TRUE))
+
+# Los cuartiles se calculan ANTES de cualquier exclusión, como en correspondencias.
+cortes <- quantile(base$LIMIT_BAL, 0:4 / 4, na.rm = TRUE, type = 7, names = FALSE)
+stopifnot(length(unique(cortes)) == 5L)
+niv_cupo <- c("Bajo", "Medio-bajo", "Medio-alto", "Alto")
+niv_estado <- c("Sin actividad", "Pago puntual", "Crédito rotativo",
+                "1 mes de atraso", "2+ meses de atraso")
+base$cupo <- cut(base$LIMIT_BAL, cortes, include.lowest = TRUE,
+                 right = TRUE, labels = niv_cupo)
+base$estado <- factor(ifelse(base$PAY_0 == -2, niv_estado[1],
+                      ifelse(base$PAY_0 == -1, niv_estado[2],
+                      ifelse(base$PAY_0 == 0, niv_estado[3],
+                      ifelse(base$PAY_0 == 1, niv_estado[4], niv_estado[5])))),
+                      levels = niv_estado)
+
+# Contrastar límites y pertenencias con las exportaciones existentes del BI.
+ruta_lim <- file.path(raiz, "DATASET", "BI_segundo_corte", "15_limites_categorias.csv")
+ruta_cat <- file.path(raiz, "DATASET", "BI_segundo_corte", "02_clientes_categorias.csv")
+control_bi <- "No se encontraron exportaciones del BI para contrastar."
+if (file.exists(ruta_lim) && file.exists(ruta_cat)) {
+  lim_bi <- read.csv(ruta_lim, fileEncoding = "UTF-8")
+  lim_bi <- lim_bi[lim_bi$variable == "LIMIT_BAL", ]
+  lim_bi <- lim_bi[order(lim_bi$orden), ]
+  cat_bi <- read.csv(ruta_cat, fileEncoding = "UTF-8")
+  stopifnot(isTRUE(all.equal(cortes, c(lim_bi$limite_inferior[1], lim_bi$limite_superior))))
+  # La comparación es por posición de la exportación, comprobando PAY_0 y ambos grupos.
+  stopifnot(nrow(base) == nrow(cat_bi),
+            identical(as.numeric(base$PAY_0), as.numeric(cat_bi$PAY_0_original)),
+            identical(as.integer(base$cupo), as.integer(cat_bi$orden_grupo_limite)),
+            identical(as.integer(base$estado), as.integer(cat_bi$orden_estado_pago)))
+  control_bi <- "Los límites y las pertenencias de los dos grupos coinciden fila a fila con el BI; solo cambian las etiquetas."
+}
+variables_modelo <- c("LIMIT_BAL", "PAY_0", paste0("BILL_AMT", 1:6), paste0("PAY_AMT", 1:6))
+valida <- apply(as.matrix(base[variables_modelo]), 1, function(x) all(is.finite(x)))
+d <- base[valida, ]
+n_excluidos <- sum(!valida)
+stopifnot(all(table(d$cupo) > 5), all(table(d$estado) > 5))
+X <- data.frame(
+  factura_previa = rowMeans(d[paste0("BILL_AMT", 2:6)]),
+  factura_sep = d$BILL_AMT1,
+  abono_previo = rowMeans(d[paste0("PAY_AMT", 2:6)]),
+  abono_sep = d$PAY_AMT1
+)
+etiquetas <- c(factura_previa = "Factura media\nabril–agosto",
+               factura_sep = "Factura\nseptiembre",
+               abono_previo = "Abono medio\nabril–agosto",
+               abono_sep = "Abono\nseptiembre")
+etiquetas_tabla <- gsub("\n", " ", etiquetas)
+transformar <- function(x) {
+  out <- x
+  out[1:2] <- lapply(x[1:2], function(v) sign(v) * log1p(abs(v)))
+  out[3:4] <- lapply(x[3:4], log1p)
+  as.matrix(out)
+}
+L <- transformar(X)
+Z <- scale(L)
+nivel <- rowMeans(Z)
+P <- sweep(Z, 1, nivel, "-")
+# Las cuatro columnas centradas suman cero: se usan tres contrastes independientes.
+stopifnot(max(abs(rowSums(P))) < 1e-10, qr(P)$rank == 3L)
+
+# División común a los dos análisis; preserva aproximadamente cada cruce de grupos.
+# Los cuartiles definen segmentos descriptivos fijos de esta cartera, no un modelo nuevo.
+set.seed(20261203)
+estratos <- interaction(d$cupo, d$estado, drop = TRUE)
+entrena <- sort(unlist(lapply(split(seq_len(nrow(d)), estratos),
+                             function(i) sample(i, floor(0.70 * length(i))))))
+prueba <- setdiff(seq_len(nrow(d)), entrena)
+centro_entrena <- colMeans(L[entrena, , drop = FALSE])
+sd_entrena <- apply(L[entrena, , drop = FALSE], 2, sd)
+Z_entrena <- scale(L[entrena, ], center = centro_entrena, scale = sd_entrena)
+Z_prueba <- scale(L[prueba, ], center = centro_entrena, scale = sd_entrena)
+```
+
+Se leen **`r fmt(nrow(base), 0)` filas**. Se excluyen `r fmt(n_excluidos, 0)` por valores faltantes o no finitos en las variables del modelo; quedan **`r fmt(nrow(d), 0)` clientes**. Los ceros y los saldos negativos se conservan. Un saldo negativo puede corresponder a un ajuste o saldo a favor y no se convierte en cero.
+
+`r control_bi`
+
+```{r tabla-categorias, results='asis'}
+intervalos <- paste0(ifelse(seq_len(4) == 1, "[", "("), fmt(head(cortes, -1), 0),
+                      "; ", fmt(tail(cortes, -1), 0), "]")
+tabla(data.frame(Cupo = niv_cupo, `Intervalo en NT$` = intervalos,
+                 Clientes = as.integer(table(d$cupo)),
+                 `Porcentaje` = 100 * as.numeric(prop.table(table(d$cupo))), check.names = FALSE),
+      "Grupos de cupo: el extremo derecho se incluye.")
+tabla(data.frame(`Código` = c("−2", "−1", "0", "1", "2 a 9"),
+                 `Etiqueta utilizada` = niv_estado,
+                 `Etiqueta en el BI` = c("Sin consumo", "Pago total", "Credito rotativo",
+                                         "Retraso 1 mes", "Retraso 2+ meses"),
+                 Clientes = as.integer(table(d$estado)), check.names = FALSE),
+      "Estado de pago de septiembre (PAY_0).")
+```
+
+Los grupos de cupo no tienen exactamente el mismo tamaño porque muchos clientes comparten un mismo monto. No dividimos esos empates.
+
+**Interpretación de los códigos.** Se sigue `RevisionCompleta.Rmd`: −2 se asocia con ausencia de actividad; −1 significa pago puntual; 0 se asocia con pago mínimo o crédito revolvente. El primer corte advierte que las interpretaciones de −2 y 0 necesitan confirmación. Aquí son etiquetas de trabajo, no definiciones nuevas. “Pago puntual” no demuestra que se pagó el total.
+
+# 3. Qué comparamos y cómo leerlo
+
+Usamos las mismas cuatro respuestas en ambos análisis:
+
+```{r respuestas, results='asis'}
+tabla(data.frame(Respuesta = etiquetas_tabla,
+                 `Construcción` = c("Promedio de BILL_AMT2 a BILL_AMT6", "BILL_AMT1",
+                                  "Promedio de PAY_AMT2 a PAY_AMT6", "PAY_AMT1"),
+                 Unidad = "NT$", check.names = FALSE))
+```
+
+Esto resume el volumen facturado y abonado en dos ventanas. El promedio de abril a agosto conserva la unidad mensual y evita incluir los seis meses casi repetidos. La facturación es un saldo de estado de cuenta: no es ingreso ni consumo nuevo. Tampoco calculamos una tasa de pago dividiendo estas variables, porque un abono no tiene por qué corresponder a la factura del mismo mes.
+
+**El cupo, PAY_0 y el impago siguiente no son respuestas del MANOVA.** Así evitamos que el análisis de cupo separe grupos por definición y mantenemos la misma comparación en ambos modelos.
+
+Los montos tienen valores muy grandes y muchos ceros. Para el análisis principal se usa `log(1 + monto)` en abonos y `signo(monto) × log(1 + |monto|)` en facturas. Luego cada variable se centra y se divide por su desviación estándar, usando toda la muestra analítica. **Cero significa el promedio de la variable transformada; uno significa una desviación estándar por encima.** Esta escala reduce el peso de los montos extremos, pero no garantiza normalidad.
+
+- **Nivel:** promedio de las cuatro medidas estandarizadas de cada persona. Resume volumen relativo; no es una calificación de riesgo.
+- **Perfil:** a cada medida se le resta el nivel de esa persona. Muestra qué parte de su facturación o sus abonos destaca respecto a su propio conjunto.
+- **Tamaño:** proporción de la variación estandarizada que está entre grupos, calculada como suma de cuadrados entre grupos dividida por suma de cuadrados total. Se reporta también por variable.
+
+Se muestran Wilks y Pillai para seguir la clase. **`1 − Wilks` es un índice multivariado, no un porcentaje literal de toda la variación explicada.** Por eso lo distinguimos del porcentaje basado en sumas de cuadrados. Tampoco restamos el índice del perfil al índice total: no son partes que se puedan sumar o restar.
+
+```{r funciones-analisis, include=FALSE}
+eta <- function(y, grupo) {
+  y <- as.matrix(y)
+  ajuste <- lm(y ~ grupo)
+  total <- sum(scale(y, center = TRUE, scale = FALSE)^2)
+  1 - sum(residuals(ajuste)^2) / total
+}
+extraer <- function(y, grupo) {
+  ajuste <- manova(as.matrix(y) ~ grupo)
+  w <- summary(ajuste, test = "Wilks")$stats[1, ]
+  p <- summary(ajuste, test = "Pillai")$stats[1, ]
+  list(ajuste = ajuste, wilks = unname(w["Wilks"]), pillai = unname(p["Pillai"]),
+       p = unname(p["Pr(>F)"]), pw = unname(w["Pr(>F)"]),
+       F = unname(p["approx F"]), gl1 = unname(p["num Df"]), gl2 = unname(p["den Df"]),
+       eta = eta(y, grupo))
+}
+# M de Box con corrección chi-cuadrado (Morrison, 1976; misma aproximación que biotools).
+# Se implementa aquí para no instalar paquetes durante el tejido.
+box_m <- function(y, grupo) {
+  lista <- split(seq_len(nrow(y)), grupo)
+  ns <- lengths(lista); p <- ncol(y); k <- length(lista); N <- sum(ns)
+  covs <- lapply(lista, function(i) cov(y[i, , drop = FALSE]))
+  stopifnot(all(vapply(covs, function(s) min(eigen(s, symmetric = TRUE)$values) > 0, logical(1))))
+  pooled <- Reduce(`+`, Map(function(s, n) (n - 1) * s, covs, ns)) / (N - k)
+  ld <- function(s) as.numeric(determinant(s, logarithm = TRUE)$modulus)
+  M <- (N - k) * ld(pooled) - sum((ns - 1) * vapply(covs, ld, numeric(1)))
+  c1 <- (sum(1 / (ns - 1)) - 1 / (N - k)) * (2 * p^2 + 3 * p - 1) /
+    (6 * (p + 1) * (k - 1))
+  chi <- M * (1 - c1); gl <- (k - 1) * p * (p + 1) / 2
+  list(M = M, chi = chi, gl = gl, p = pchisq(chi, gl, lower.tail = FALSE))
+}
+# Comprobación adicional de igualdad de medias con covarianzas distintas por grupo.
+# Wald asintótico: C compara cada media con la del último grupo; V contiene S_g/n_g.
+# Requiere observaciones independientes y tamaños grandes; no es una prueba exacta.
+wald_grupos <- function(y, grupo) {
+  ids <- split(seq_len(nrow(y)), grupo); p <- ncol(y); k <- length(ids)
+  medias <- unlist(lapply(ids, function(i) colMeans(y[i, , drop = FALSE])), use.names = FALSE)
+  V <- matrix(0, k * p, k * p)
+  for (j in seq_len(k)) {
+    pos <- ((j - 1) * p + 1):(j * p)
+    V[pos, pos] <- cov(y[ids[[j]], , drop = FALSE]) / length(ids[[j]])
+  }
+  C <- kronecker(cbind(diag(k - 1), -rep(1, k - 1)), diag(p))
+  delta <- C %*% medias
+  W <- as.numeric(crossprod(delta, solve(C %*% V %*% t(C), delta)))
+  gl <- p * (k - 1)
+  list(W = W, gl = gl, p = pchisq(W, gl, lower.tail = FALSE))
+}
+analizar <- function(grupo) {
+  g <- droplevels(grupo)
+  a <- extraer(Z, g)
+  a$perfil <- extraer(P[, 1:3], g)
+  a$eta_perfil <- eta(P, g) # Las cuatro columnas cuentan para describir la variación.
+  a$eta_nivel <- eta(nivel, g)
+  a$eta_variable <- vapply(seq_len(ncol(Z)), function(j) eta(Z[, j], g), numeric(1))
+  a$crudo <- extraer(scale(X), g)
+  a$box <- box_m(Z, g)
+  a$wald <- wald_grupos(Z, g)
+  a$wald_perfil <- wald_grupos(P[, 1:3], g)
+  modelo <- MASS::lda(x = Z_entrena, grouping = g[entrena])
+  pred <- predict(modelo, Z_prueba)$class
+  a$confusion <- table(Real = g[prueba], Asignado = factor(pred, levels = levels(g)))
+  a$recall <- diag(a$confusion) / rowSums(a$confusion)
+  mayor <- names(which.max(table(g[entrena])))
+  a$mayor <- mayor
+  a$acierto <- mean(pred == g[prueba])
+  a$base <- mean(g[prueba] == mayor)
+  a$balanceado <- mean(a$recall)
+  a$grupo <- g
+  a
+}
+res <- list(cupo = analizar(d$cupo), estado = analizar(d$estado))
+# Holm protege la familia de los dos MANOVA principales; perfiles forman otra familia.
+p_holm <- p.adjust(vapply(res, function(a) a$p, numeric(1)), method = "holm")
+p_perfil_holm <- p.adjust(vapply(res, function(a) a$perfil$p, numeric(1)), method = "holm")
+
+imprimir_analisis <- function(a, clave, titulo) {
+  g <- a$grupo
+  colores <- setNames(paleta[seq_along(levels(g))], levels(g))
+  cat("\n\n## Promedios: qué cambia\n\n")
+  medias <- as.data.frame(X) %>% mutate(Grupo = g) %>%
+    group_by(Grupo) %>% summarise(across(everything(), mean), .groups = "drop")
+  names(medias)[-1] <- etiquetas_tabla
+  tabla(medias, "Promedios en NT$. Un promedio no representa a todos los clientes.", 0)
+  largo <- data.frame(Z, Grupo = g, check.names = FALSE) %>%
+    pivot_longer(-Grupo, names_to = "Variable", values_to = "Valor") %>%
+    group_by(Grupo, Variable) %>% summarise(Media = mean(Valor), .groups = "drop") %>%
+    mutate(Variable = factor(Variable, levels = names(etiquetas), labels = etiquetas))
+  print(ggplot(largo, aes(Variable, Media, color = Grupo, group = Grupo, shape = Grupo)) +
+          geom_hline(yintercept = 0, color = "grey65", linetype = 2) +
+          geom_line(linewidth = 0.8) + geom_point(size = 3) +
+          scale_color_manual(values = colores) +
+          labs(title = paste("Promedios según", titulo),
+               subtitle = "Escala transformada y estandarizada · 0 = promedio de toda la muestra",
+               x = NULL, y = "Promedio estandarizado") +
+          guides(color = guide_legend(nrow = 2), shape = guide_legend(nrow = 2)))
+  medias_z <- aggregate(Z, list(Grupo = g), mean)
+  rango <- vapply(medias_z[-1], function(x) diff(range(x)), numeric(1))
+  j <- which.max(rango)
+  valores <- medias_z[[j + 1]]
+  cat("\n\n**Qué veo:** la mayor distancia entre promedios aparece en **", etiquetas_tabla[j],
+      "**: ", fmt(rango[j], 2), " desviaciones estándar; **", as.character(medias_z$Grupo[which.max(valores)]),
+      "** tiene el promedio mayor y **", as.character(medias_z$Grupo[which.min(valores)]), "** el menor. ",
+      "**Qué significa:** los grupos tienen distinto volumen relativo en esa medida. ",
+      "**Qué decide el banco:** describir cada segmento sin atribuir ese promedio a todos sus clientes.\n\n", sep = "")
+
+  cat("\n\n## ¿Hay diferencias y qué tan grandes son?\n\n")
+  tabla(data.frame(Prueba = c("Pillai (principal)", "Wilks (referencia)"),
+                   `Estadístico` = c(a$pillai, a$wilks),
+                   `Valor p` = fp(c(a$p, a$pw)), check.names = FALSE), digits = 4)
+  cat("Pillai: F aproximada = **", fmt(a$F, 2), "**, con ", fmt(a$gl1, 0), " y ",
+      fmt(a$gl2, 0), " grados de libertad. Valor p de Pillai ajustado por Holm para los dos análisis: **",
+      fp(p_holm[clave]), "**.\n\n", sep = "")
+  tabla(data.frame(Medida = c("Variación estandarizada entre grupos (%)",
+                              "Variación del nivel entre grupos (%)", "Índice 1 − Wilks (escala 0–1)"),
+                   Resultado = c(fmt(100 * a$eta, 1), fmt(100 * a$eta_nivel, 1), fmt(1 - a$wilks, 4))),
+        "El porcentaje de variación y el índice de Wilks son medidas distintas.")
+  efectos <- data.frame(Variable = factor(etiquetas, levels = rev(etiquetas)),
+                        Porcentaje = 100 * a$eta_variable)
+  print(ggplot(efectos, aes(Porcentaje, Variable)) + geom_col(fill = "#0072B2", width = 0.6) +
+          geom_text(aes(label = paste0(fmt(Porcentaje), " %")), hjust = -0.15, size = 4) +
+          scale_x_continuous(limits = c(0, max(efectos$Porcentaje) * 1.25),
+                             labels = function(x) paste0(fmt(x, 0), " %")) +
+          labs(title = "Cuánto varía entre grupos cada medida", subtitle = "El resto varía dentro de los grupos",
+               x = "Porcentaje de variación estandarizada entre grupos", y = NULL))
+  cat("\n\n**Qué veo:** ", if (p_holm[clave] < .05) "hay evidencia de diferencias conjuntas" else "no hay evidencia suficiente de diferencias conjuntas",
+      "; el grupo se asocia con **", fmt(100 * a$eta), " %** de la variación estandarizada. ",
+      "El **", fmt(100 * (1 - a$eta)), " %** queda dentro de los grupos. ",
+      "**Qué significa:** un valor p pequeño no indica que todos los grupos sean distintos entre sí ni que estén separados. ",
+      "**Qué decide el banco:** valorar la magnitud y los errores individuales antes de usar la categoría.\n\n", sep = "")
+
+  cat("\n\n## ¿Cambia el nivel o también el perfil?\n\n")
+  perfil <- data.frame(P, Grupo = g, check.names = FALSE) %>%
+    pivot_longer(-Grupo, names_to = "Variable", values_to = "Valor") %>%
+    group_by(Grupo, Variable) %>% summarise(Media = mean(Valor), .groups = "drop") %>%
+    mutate(Variable = factor(Variable, levels = names(etiquetas), labels = etiquetas))
+  print(ggplot(perfil, aes(Variable, Media, color = Grupo, shape = Grupo, group = Grupo)) +
+          geom_hline(yintercept = 0, color = "grey60", linetype = 2) +
+          geom_line(linewidth = 0.8) + geom_point(size = 3) + scale_color_manual(values = colores) +
+          labs(title = "Perfil: qué destaca dentro de cada cliente",
+               subtitle = "Se resta a cada persona su propio nivel; se promedia después por grupo",
+               x = NULL, y = "Desvío respecto al nivel propio") +
+          guides(color = guide_legend(nrow = 2), shape = guide_legend(nrow = 2)))
+  tabla(data.frame(`Pillai del perfil` = a$perfil$pillai,
+                   `p ajustado del perfil` = fp(p_perfil_holm[clave]),
+                   `Variación del perfil entre grupos (%)` = 100 * a$eta_perfil,
+                   `1 − Wilks del perfil` = 1 - a$perfil$wilks, check.names = FALSE), digits = 4)
+  medias_p <- aggregate(P, list(Grupo = g), mean)
+  rango_p <- vapply(medias_p[-1], function(x) diff(range(x)), numeric(1))
+  jp <- which.max(rango_p)
+  vp <- medias_p[[jp + 1]]
+  cat("**Qué veo:** ", if (p_perfil_holm[clave] < .05) "también cambia el perfil" else "no se detecta una diferencia de perfil",
+      "; el **", fmt(100 * a$eta_perfil), " %** de su variación está entre grupos. ",
+      "El mayor contraste del perfil está en **", etiquetas_tabla[jp], "**: ",
+      fmt(max(vp), 2), " en ", as.character(medias_p$Grupo[which.max(vp)]), " y ",
+      fmt(min(vp), 2), " en ", as.character(medias_p$Grupo[which.min(vp)]), ". ",
+      "**Qué significa:** se comparan pesos relativos de facturación y abonos, no una tasa de pago. ",
+      "**Qué decide el banco:** distinguir el volumen general de la composición de cada cliente; ",
+      "estos porcentajes tienen denominadores distintos y no se suman.\n\n", sep = "")
+
+  cat("\n\n## ¿Separa a las personas?\n\n")
+  cat("Se ajusta un clasificador lineal (LDA) con **", fmt(length(entrena), 0),
+      " clientes** y se evalúa en **", fmt(length(prueba), 0), " distintos**, reservados desde el inicio. ",
+      "La estandarización del clasificador se aprende solo con el conjunto de ajuste. ",
+      "Se intenta reconocer el grupo, **no predecir impago**.\n\n", sep = "")
+  tabla(data.frame(Regla = c("LDA con las cuatro medidas", paste0("Decir siempre: ", a$mayor)),
+                   `Acierto en prueba (%)` = 100 * c(a$acierto, a$base), check.names = FALSE))
+  conf <- as.data.frame(prop.table(a$confusion, 1))
+  names(conf)[3] <- "Proporcion"
+  conf$Etiqueta <- paste0(fmt(100 * conf$Proporcion, 1), " %")
+  print(ggplot(conf, aes(Asignado, Real, fill = Proporcion)) +
+          geom_tile(color = "white", linewidth = 1) +
+          geom_text(aes(label = Etiqueta, color = Proporcion > .55), size = 4) +
+          scale_color_manual(values = c("FALSE" = "#243447", "TRUE" = "white"), guide = "none") +
+          scale_fill_gradient(low = "#f1f6fa", high = "#005487", limits = c(0, 1), guide = "none") +
+          scale_x_discrete(labels = envolver) + scale_y_discrete(labels = envolver, limits = rev(levels(g))) +
+          labs(title = "Dónde acierta y dónde se confunde",
+               subtitle = "Cada fila suma 100 % · los aciertos están donde coinciden los nombres",
+               x = "Grupo asignado por LDA", y = "Grupo real"))
+  tabla(data.frame(Grupo = levels(g), `Clientes en prueba` = as.integer(rowSums(a$confusion)),
+                   `Acierto dentro del grupo (%)` = 100 * a$recall, check.names = FALSE))
+  cat("**Qué veo:** LDA acierta **", fmt(100 * a$acierto), " %**, frente a **", fmt(100 * a$base),
+      " %** de la regla mayoritaria: una diferencia de **", fmt(100 * (a$acierto - a$base)),
+      " puntos porcentuales**. El promedio de aciertos dando el mismo peso a cada grupo es **",
+      fmt(100 * a$balanceado), " %** (la regla mayoritaria tendría ", fmt(100 / nlevels(g)),
+      " %). **Qué significa:** la separación debe evaluarse también en los grupos pequeños. ",
+      "**Qué decide el banco:** no usar el acierto global como permiso para clasificar automáticamente a cada cliente.\n\n", sep = "")
+  peor <- which.min(a$recall)
+  cat("El grupo más difícil es **", names(a$recall)[peor], "**: solo se reconoce correctamente al **",
+      fmt(100 * a$recall[peor]), " %** de sus clientes.\n\n", sep = "")
+  print(ggplot(data.frame(Nivel = nivel, Grupo = g), aes(Nivel, color = Grupo, fill = Grupo)) +
+          geom_density(alpha = 0.10, linewidth = 0.9) + scale_color_manual(values = colores) +
+          scale_fill_manual(values = colores) +
+          labs(title = "Los grupos comparten muchos niveles de actividad",
+               subtitle = "Las curvas muestran distribuciones completas; cada una tiene área 1",
+               x = "Nivel relativo de facturación y abonos (no es riesgo)", y = "Densidad") +
+          guides(color = guide_legend(nrow = 2), fill = guide_legend(nrow = 2)))
+  cat("\n\nLas zonas donde se superponen las curvas muestran niveles compartidos por varios grupos. ",
+      "Este dibujo resume una dimensión; la evaluación LDA anterior usa las cuatro.\n\n")
+}
+```
+
+# 4. MANOVA por cupo
+
+**Hipótesis nula:** los cuatro grupos tienen el mismo vector de medias en las cuatro respuestas transformadas. La alternativa es que al menos un grupo difiere en alguna combinación. El umbral de referencia es 0,05.
+
+```{r analisis-cupo, results='asis', fig.height=5.8}
+imprimir_analisis(res$cupo, "cupo", "el cupo")
+```
+
+**Lectura del cupo:** el cambio no es una subida igual en las cuatro medidas. Los abonos destacan relativamente más en cupos altos y la facturación destaca relativamente más en cupos bajos. La asociación conjunta es reducida: el cupo describe solo una pequeña parte de las diferencias individuales en esta escala.
+
+# 5. MANOVA por estado de pago de septiembre
+
+**Hipótesis nula:** los cinco estados tienen el mismo vector de medias. Se usan las mismas respuestas, transformación y clientes del análisis anterior. Son modelos separados: ninguno estima el efecto del cupo manteniendo fijo el estado, ni al revés.
+
+```{r analisis-estado, results='asis', fig.height=6.2}
+imprimir_analisis(res$estado, "estado", "el estado de pago")
+```
+
+**Lectura del estado:** el grupo de 2+ meses combina facturación por encima del promedio con abonos por debajo, en la escala transformada. Es una señal para examinar el historial, no una prueba de falta de ingresos. Además, LDA asigna a crédito rotativo al **`r fmt(100 * res$estado$confusion['2+ meses de atraso', 'Crédito rotativo'] / sum(res$estado$confusion['2+ meses de atraso', ]))` %** de los clientes con 2+ meses: los montos por sí solos no recuperan bien ese estado.
+
+# 6. Qué tan confiables son estas comparaciones
+
+## Dispersión y forma de las distribuciones
+
+```{r supuestos, results='asis'}
+tabla(bind_rows(lapply(names(res), function(k) {
+  a <- res[[k]]
+  data.frame(`Análisis` = k, `M de Box` = a$box$M, `Chi cuadrado corregido` = a$box$chi,
+             gl = a$box$gl, `Valor p` = fp(a$box$p),
+             `Grupo menor (n)` = min(table(a$grupo)),
+             `Grupo mayor (n)` = max(table(a$grupo)), check.names = FALSE)
+})), "M de Box: comparación de matrices de covarianza.")
+```
+
+Un valor p pequeño en Box indica incompatibilidad con la igualdad de covarianzas, aunque también es sensible a la falta de normalidad. **Pillai no corrige por completo esa dificultad**, sobre todo si los grupos tienen tamaños distintos. Por eso acompañamos la prueba clásica con tamaño de efecto, evaluación en clientes reservados y una comprobación que permite covarianzas distintas.
+
+En esta base, Box obtiene p **`r fp(res$cupo$box$p)`** para cupo y **`r fp(res$estado$box$p)`** para estado: la igualdad de covarianzas no resulta defendible en ninguno de los dos análisis.
+
+```{r qq, fig.height=7.5}
+qq <- bind_rows(lapply(names(res), function(k) {
+  g <- res[[k]]$grupo
+  bind_rows(lapply(levels(g), function(nom) {
+    y <- Z[g == nom, , drop = FALSE]
+    dist <- mahalanobis(y, colMeans(y), cov(y))
+    prob <- seq(.005, .995, length.out = 150)
+    data.frame(`Análisis` = ifelse(k == "cupo", "Cupo", "Estado de pago"), Grupo = nom,
+               `Teórica` = qchisq(prob, ncol(y)), Observada = quantile(dist, prob, names = FALSE))
+  }))
+}))
+ggplot(qq, aes(`Teórica`, Observada)) + geom_abline(slope = 1, intercept = 0, linetype = 2, color = "grey50") +
+  geom_point(color = "#0072B2", size = 1) + facet_wrap(~ `Análisis` + Grupo, ncol = 3) +
+  labs(title = "Diagnóstico de normalidad conjunta dentro de cada grupo",
+       subtitle = "Distancias de Mahalanobis · puntos alejados de la recta sugieren desviaciones",
+       x = "Distancia teórica bajo normalidad", y = "Distancia observada") +
+  theme(strip.text = element_text(size = 10))
+```
+
+El gráfico compara los cuantiles del 0,5 % al 99,5 % para que las colas no oculten el resto. **No elimina observaciones del análisis.** La coincidencia con la recta sería compatible con normalidad conjunta; las desviaciones limitan la lectura exacta de los valores p clásicos. No se descartan clientes solo por resultar extremos.
+
+Aquí las colas se alejan claramente de la recta en todos los grupos. La transformación no consiguió normalidad conjunta; por eso la conclusión se apoya también en las magnitudes observadas y en la comprobación siguiente.
+
+## Sensibilidad de la conclusión
+
+```{r sensibilidad, results='asis'}
+tabla(bind_rows(lapply(names(res), function(k) {
+  a <- res[[k]]
+  data.frame(`Análisis` = k, Escala = c("Montos originales estandarizados", "Transformación y estandarización"),
+             Pillai = c(a$crudo$pillai, a$pillai),
+             `p Pillai` = fp(c(a$crudo$p, a$p)),
+             `Variación entre grupos (%)` = 100 * c(a$crudo$eta, a$eta), check.names = FALSE)
+})), "La transformación cambia qué diferencia de medias estamos comparando.", 3)
+tabla(bind_rows(lapply(names(res), function(k) {
+  a <- res[[k]]
+  data.frame(`Análisis` = k, Contraste = c("Cuatro medidas", "Perfil centrado"),
+             Wald = c(a$wald$W, a$wald_perfil$W), gl = c(a$wald$gl, a$wald_perfil$gl),
+             `Valor p` = fp(c(a$wald$p, a$wald_perfil$p)), check.names = FALSE)
+})), "Comprobación Wald con una covarianza por grupo; aproximación para muestras grandes.")
+```
+
+La comprobación Wald compara las medias permitiendo que cada grupo tenga su propia dispersión. Es asintótica: depende de tamaños grandes y clientes independientes; no convierte estos datos en un experimento. Los valores p de esta sección son diagnósticos complementarios, no una búsqueda de la prueba que dé el resultado deseado.
+
+**Resultado de la comprobación:** Wald conserva evidencia de diferencias tanto en las cuatro medidas como en el perfil de ambas agrupaciones (todos los valores p son `r fp(max(vapply(res, function(a) max(a$wald$p, a$wald_perfil$p), numeric(1))))`). La magnitud sí depende de la escala: para cupo pasa de **`r fmt(100 * res$cupo$crudo$eta)` %** en montos originales estandarizados a **`r fmt(100 * res$cupo$eta)` %** con transformación; para estado pasa de **`r fmt(100 * res$estado$crudo$eta)` %** a **`r fmt(100 * res$estado$eta)` %**. Por tanto, no debe presentarse el porcentaje del análisis principal como una propiedad independiente de cómo se midan los montos.
+
+**Independencia:** se supone una fila por cliente. El CSV no conserva el identificador original, de modo que no podemos verificar desde este archivo si existen clientes repetidos. Filas con valores iguales no bastan para demostrar duplicación. Los meses se resumen dentro de cada persona y no se cuentan como clientes adicionales.
+
+# 7. Qué otra variable viaja con cada grupo
+
+```{r variables-acompanantes, results='asis'}
+acompanantes <- bind_rows(lapply(names(res), function(k) {
+  data.frame(Grupo = res[[k]]$grupo, Edad = d$AGE, Cupo = d$LIMIT_BAL,
+             Atraso = d$PAY_0 >= 2) %>% group_by(Grupo) %>%
+    summarise(`Edad mediana` = median(Edad, na.rm = TRUE),
+              `Cupo mediano (NT$)` = median(Cupo),
+              `Con 2+ meses de atraso (%)` = 100 * mean(Atraso), .groups = "drop") %>%
+    mutate(`Análisis` = ifelse(k == "cupo", "Cupo", "Estado de pago"), .before = 1)
+}))
+tabla(acompanantes, "Variables que acompañan a los grupos; no son efectos causales.")
+edad_ok <- is.finite(d$AGE)
+eta_edad <- vapply(res, function(a) eta(d$AGE[edad_ok], a$grupo[edad_ok]), numeric(1))
+tab_cruce <- prop.table(table(d$cupo, d$estado), 1)
+tabla(data.frame(Cupo = rownames(tab_cruce), 100 * as.matrix(tab_cruce), check.names = FALSE),
+      "Estados de pago dentro de cada cupo (% por fila).")
+```
+
+La edad también cambia entre segmentos: la proporción de su variación entre grupos es **`r fmt(100 * eta_edad['cupo'])` %** para cupo y **`r fmt(100 * eta_edad['estado'])` %** para estado de pago (`r fmt(sum(edad_ok), 0)` edades disponibles). Además, el estado de pago acompaña al cupo y el cupo acompaña al estado, como muestra el cruce.
+
+**Para el banco:** las diferencias observadas no pueden atribuirse únicamente al nombre del grupo. Los modelos no ajustan por edad, cupo, educación, ingresos ni otras características. El ingreso no está disponible en esta base.
+
+# 8. Qué pasaría si el banco decidiera solo por el grupo
+
+Ahora usamos el **impago observado al mes siguiente**, únicamente para contar consecuencias retrospectivas. No entra al MANOVA ni al clasificador de grupos. “Seleccionar” significa enviar a revisión, no negar crédito.
+
+Se comparan dos reglas sencillas: revisar a todos los clientes con cupo bajo o revisar a todos los que tienen 2+ meses de atraso en septiembre. Tienen coberturas distintas: no son una comparación con igual presupuesto.
+
+```{r decisiones, include=FALSE}
+impago <- d[["default payment next month"]] == 1
+reglas <- list(`Cupo bajo` = d$cupo == "Bajo", `2+ meses de atraso` = d$PAY_0 >= 2)
+evaluar_regla <- function(sel, nombre) {
+  ok <- !is.na(impago) & !is.na(sel)
+  s <- sel[ok]; y <- impago[ok]
+  data.frame(Regla = nombre, Evaluables = sum(ok), Seleccionados = sum(s),
+             `Seleccionados con impago` = sum(s & y),
+             `Seleccionados sin impago` = sum(s & !y),
+             `Impagos fuera de revisión` = sum(!s & y),
+             `Impagos capturados (%)` = 100 * sum(s & y) / sum(y),
+             `Impago entre seleccionados (%)` = 100 * mean(y[s]), check.names = FALSE)
+}
+decision <- bind_rows(Map(evaluar_regla, reglas, names(reglas)))
+```
+
+```{r tabla-decisiones, results='asis'}
+tabla(decision[, c(1, 3:6)], "Cuántas personas entran y cuántas quedan fuera.", 0)
+tabla(decision[, c(1, 7:8)], "Cobertura de impagos y concentración entre seleccionados.")
+```
+
+**Qué veo:** de `r fmt(sum(!is.na(impago)), 0)` clientes con resultado conocido, `r fmt(sum(impago, na.rm = TRUE), 0)` incumplen (`r fmt(100 * mean(impago, na.rm = TRUE))` %). La regla de cupo bajo deja fuera **`r fmt(decision$'Impagos fuera de revisión'[1], 0)` impagos**; la de 2+ meses deja fuera **`r fmt(decision$'Impagos fuera de revisión'[2], 0)`**.
+
+**Qué significa:** una categoría puede concentrar impagos y aun así omitir muchos casos. Los seleccionados sin impago no prueban que toda revisión sea inútil: solo muestran que el grupo no equivale al resultado.
+
+**Qué decide el banco:** usar estas cifras para dimensionar la revisión y sus omisiones. Antes de elegir una política faltan el costo de revisar, la capacidad del equipo y una validación en otro periodo. Este ejercicio no estima cuántos impagos evitaría una intervención.
+
+# 9. Tres filas reales que muestran los límites
+
+```{r casos, include=FALSE}
+# Elegir casos cercanos al nivel mediano del conjunto elegible, no extremos vistosos.
+representante <- function(condicion) {
+  ii <- which(!is.na(condicion) & condicion)
+  if (!length(ii)) return(NA_integer_)
+  ii[which.min(abs(nivel[ii] - median(nivel[ii])))]
+}
+idx_casos <- c(
+  representante(d$cupo == "Bajo" & !impago),
+  representante(d$PAY_0 >= 2 & !impago & d$cupo != "Bajo"),
+  representante(d$PAY_0 < 2 & d$cupo != "Bajo" & impago)
+)
+stopifnot(!anyNA(idx_casos), !anyDuplicated(idx_casos))
+motivos <- c("Cupo bajo, sin impago: la categoría no determina el resultado.",
+             "Atraso de 2+ meses, sin impago: atraso no equivale a impago siguiente.",
+             "Fuera de ambas reglas, con impago: las dos reglas lo omiten.")
+casos <- data.frame(`Fila de datos CSV` = d$fila_csv[idx_casos],
+                    Cupo = d$cupo[idx_casos], Estado = d$estado[idx_casos],
+                    `Factura septiembre (NT$)` = d$BILL_AMT1[idx_casos],
+                    `Abono septiembre (NT$)` = d$PAY_AMT1[idx_casos],
+                    Impago = ifelse(impago[idx_casos], "Sí", "No"),
+                    Motivo = motivos, check.names = FALSE)
+```
+
+```{r mostrar-casos, results='asis'}
+tabla(casos, "Casos ilustrativos; la fila de datos comienza en 1 después del encabezado.", 0)
+```
+
+Estos casos se seleccionan por el error que ilustran y por tener un nivel cercano a la mediana de su conjunto elegible. No estiman tasas: esas se calcularon con todos los clientes. Para seguirlos en PCA y factorial, debe verificarse la correspondencia de filas con las bases de esos análisis; **el número de fila no se debe presentar como ID original**.
+
+# 10. Respuesta para llevar al informe final
+
+```{r resumen-final, results='asis'}
+resumen <- bind_rows(lapply(names(res), function(k) {
+  a <- res[[k]]
+  data.frame(Grupo = ifelse(k == "cupo", "Cupo", "Estado de pago"),
+             `p Pillai ajustado` = fp(p_holm[k]),
+             `Variación entre grupos (%)` = 100 * a$eta,
+             `Variación del perfil entre grupos (%)` = 100 * a$eta_perfil,
+             `Acierto LDA (%)` = 100 * a$acierto,
+             `Acierto regla mayoritaria (%)` = 100 * a$base, check.names = FALSE)
+}))
+tabla(resumen, "Las mismas cuatro respuestas permiten comparar las dos segmentaciones.")
+```
+
+**Cupo.** La pertenencia al grupo se asocia con **`r fmt(100 * res$cupo$eta)` %** de la variación estandarizada de facturación y abonos. Reconocer el cupo con esas medidas alcanza **`r fmt(100 * res$cupo$acierto)` %** de acierto en clientes reservados. Sirve para describir segmentos de volumen; no basta para asignarles a todos el mismo comportamiento.
+
+**Estado de pago.** Se asocia con **`r fmt(100 * res$estado$eta)` %** de la variación estandarizada. El acierto al reconocer el estado es **`r fmt(100 * res$estado$acierto)` %**, frente a **`r fmt(100 * res$estado$base)` %** de decir siempre el estado mayoritario. La tabla de errores muestra qué estados se confunden.
+
+**Decisión sustentada.** Para la sección principal del informe se propone el estado de pago, porque conecta directamente con la revisión de cartera. La regla de 2+ meses reúne `r fmt(decision$Seleccionados[2], 0)` clientes y captura **`r fmt(decision$'Impagos capturados (%)'[2])` %** de los impagos observados; deja **`r fmt(decision$'Impagos fuera de revisión'[2], 0)`** fuera. El análisis por cupo puede quedar como contraste. Esta elección responde al encargo, no a escoger el menor valor p.
+
+# 11. Límites y fuentes
+
+Las conclusiones se refieren a estos clientes de Taiwán en 2005. No prueban causas ni rendimiento en una cartera actual. El banco, la selección de la muestra, los ingresos, los costos y el efecto de una intervención no se observan aquí. La normalidad y la igualdad de covarianzas son limitaciones de las pruebas clásicas; los resultados describen asociaciones bajo esas restricciones.
+
+La separación LDA procede de una sola división reproducible de la muestra, no de una validación externa. Los cuartiles definen esta cartera concreta. Las transformaciones y los promedios mensuales cambian la pregunta respecto a analizar cada monto original por separado. No se hicieron comparaciones por pares: un MANOVA significativo no demuestra que todas las parejas difieran.
+
+Fuentes del proyecto: `DATASET/datos_credit.csv`; secciones 1–11 de `material_clase/MANOVA_Estrato.html`; diccionario del primer corte en `Entregables/Primer Corte/RevisionCompleta.Rmd`; categorías de `DATASET/BI_segundo_corte`; y `material_clase/ENTREGA_FINAL_EM_GUIA_Y_RUBRICA.html`.
+
+Referencias de implementación: [MANOVA y estadísticos de contraste en R](https://stat.ethz.ch/R-manual/R-devel/library/stats/html/summary.manova.html), [LDA en MASS](https://stat.ethz.ch/R-manual/R-devel/library/MASS/html/lda.html) y [M de Box y aproximación chi-cuadrado](https://search.r-project.org/CRAN/refmans/biotools/html/boxM.html). La prueba de Wald adicional usa contrastes de medias y la matriz de covarianza por grupo, según la fórmula documentada en el código.
+
+```{r trazabilidad, results='asis'}
+tabla(data.frame(Elemento = c("Archivo de entrada (MD5)", "Semilla", "Versión de R"),
+                 Valor = c(unname(tools::md5sum(archivo)), "20261203", R.version.string)),
+      "Trazabilidad para reproducir las cifras.")
+```
+
+<!--
+CONTEXTO_PARA_IA_ENTREGA_FINAL
+ALCANCE: Este archivo es el estudio MANOVA preparatorio. Se modificó únicamente
+Ejercicios/manova.Rmd. No es el informe integrador ni la presentación final.
+FUENTE_DE_REQUISITOS: material_clase/ENTREGA_FINAL_EM_GUIA_Y_RUBRICA.html.
+REFERENCIA_MANOVA: solo secciones 1 a 11 de material_clase/MANOVA_Estrato.html.
+
+YA_RESUELTO:
+- Dos MANOVA separados: cuartiles de LIMIT_BAL y cinco categorías de PAY_0.
+- Categorías contrastadas con BI; etiquetas basadas en el primer corte.
+- Respuestas comunes: factura media abril-agosto, factura septiembre,
+  abono medio abril-agosto y abono septiembre. Transformación de montos y z globales.
+- Pillai/Wilks, tamaños por sumas de cuadrados, nivel/perfil, Box, QQ, sensibilidad
+  a escala original y Wald heterocedástico; LDA 70/30 sin usar prueba al estandarizar.
+- Variables acompañantes, errores de dos reglas, tres filas ilustrativas y límites.
+- Factorial III está resuelto según el usuario en
+  Ejercicios/Analisis_Factorial_Completo_III.Rmd. Reutilizar; no rehacer por defecto.
+  Atención al integrar: ese archivo concluye con ML estandarizado confirmado por PF;
+  la rúbrica exige comparar y escoger entre PCFA y PF. Extraer su comparación ya
+  realizada y justificar PF frente a PCFA para cumplir el encargo; ML puede quedar
+  como contraste, sin atribuir al grupo una elección que no se haya explicado.
+
+PENDIENTES_DEL_INFORME (estado: por integrar/verificar; no afirmar que no existen
+en otros archivos, pues no se auditó todo el repositorio):
+1. Encargo: identificar cliente, decisión y costo de equivocarse. Vender diagnóstico,
+   no predicción. Reutilizar caso de negocio del primer corte.
+2. Datos: integrar tabla CORREGIDA de decisiones del segundo corte; cifras de
+   inclusiones/exclusiones, atípicos examinados y correcciones justificadas.
+   Recuperar observaciones reales de la sustentación; no inventar retroalimentación.
+3. PCA: cuánto guarda el resumen, qué mide cada componente, costo de resumir en
+   número de casos omitidos y mapa con grupo o corte útil para el banco.
+4. Factorial: reutilizar Factorial III; comparación gráfica PCFA/PF, nombres ligados
+   a cargas, comunalidades/unicidades, variable casi propia, método que infla lo
+   común, reproducción de datos, cantidad de casos que cambian y elección razonada.
+5. MANOVA: elegir una agrupación principal (propuesta: estado de pago, por la pregunta
+   de cartera) y sintetizar este archivo. Conservar tres preguntas, nivel/perfil,
+   edad/cupo como acompañantes y límites. Cupo puede quedar en anexo.
+   No interpretar 1-Wilks como porcentaje literal ni restar efectos total/perfil.
+   No decir que p es probabilidad de que H0 sea cierta ni evidencia de causalidad.
+   No confundir clasificación de grupos por LDA con predicción de impago.
+6. Casos: escoger 2 o 3 filas reales y seguir LAS MISMAS en EDA, PCA/mapa, factorial
+   PCFA/PF y MANOVA. Los objetos idx_casos/casos son candidatos reproducibles aquí;
+   pueden sustituirse si otros casos ilustran mejor cambio de método o pérdida por
+   resumen. Verificar identidad mediante variables compartidas antes de cruzar;
+   fila_csv no es ID original. No elegir solo máximos o mínimos.
+7. Límites concretos: contexto Taiwán 2005, ausencia de ingreso/costos/intervenciones,
+   independencia no verificable sin ID, covarianzas distintas, colas, semántica de
+   PAY_0=-2/0 pendiente de confirmar, falta de validación externa.
+8. Redactar TRES decisiones finales, cada una con cifra calculada y alcance. Las
+   reglas retrospectivas de aquí tienen distinto presupuesto; no llamarlas mejores
+   políticas por precisión sola. No proponer aprobación/rechazo automático.
+9. Toda cifra narrativa debe salir del código ejecutado (preferir inline R).
+   Cada resultado: qué veo / qué significa / qué decide. Revisar coherencia entre
+   archivos: el factorial usa otra definición de atraso alto; no mezclar su 4–6
+   con el grupo PAY_0>=2 de aquí ni copiar tasas entre definiciones.
+
+ENTREGABLES_FINALES:
+- Rmd integrador y HTML tejido. Esta petición exige código OCULTO en manova.Rmd y se
+  respeta con echo=FALSE. La rúbrica exige código VISIBLE en el INFORME FINAL:
+  resolver allí la presentación del código sin modificar silenciosamente esta
+  preferencia local. No afirmar que este HTML cumple ese requisito formal final.
+- PDF de máximo 6 láminas: problema/costo; hallazgo con cifra; resumen PCA y omisiones;
+  comportamientos y PCFA/PF; recomendación con evidencia; límites concretos.
+- Sin salidas crudas de R en láminas; gráficas legibles y frases cortas.
+- Exposición 5 minutos + 1 minuto de pregunta a un integrante elegido; todos hablan.
+- Misma presentación entregada y proyectada; un envío por equipo.
+- Fechas según documento: Moodle 2026-12-01 18:00, presentación 2026-12-05.
+  No suponer prórroga ni crear nuevas fechas. El contexto actual es 2026-12-03.
+- Rúbrica informe: encargo/datos .6; PCA 1.0; factorial 1.3; MANOVA .6; casos .4;
+  límites .4; recomendaciones .7. Ver documento para rúbrica de presentación.
+
+CONTROL_ANTES_DE_ENTREGAR:
+Tejer informe completo en sesión limpia; confirmar rutas, categorías, tamaños,
+correspondencia de casos, cifras dinámicas, figuras sin recortes y PDF <=6 láminas.
+No sobrescribir datasets ni otros entregables sin petición del usuario.
+FIN_CONTEXTO_PARA_IA_ENTREGA_FINAL
+-->
