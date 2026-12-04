@@ -1,0 +1,229 @@
+{
+  "n": 30000,
+  "n_original": 30000,
+  "columnas_csv": 24,
+  "excluidas": 0,
+  "atipicos": 3076,
+  "atipicos_solo_conjunto": 1664,
+  "corte_d2": 29.141237740673,
+  "pct_c1": 22.805533877254,
+  "pct_plano": 37.912179904131,
+  "k80": 11,
+  "acum_k80": 82.985787244938,
+  "k80_num": 6,
+  "atraso_n": 3130,
+  "atraso_fuera_c1": 2433,
+  "atraso_fuera_pf": 2321,
+  "cambios_salen": 160,
+  "cambios_entran": 160,
+  "kmo14": 0.7568193997884,
+  "kmo9": 0.8886191134049,
+  "impago_total": 6636,
+  "impago_pct": 22.12,
+  "impago_factor": 20.283333333333,
+  "impago_resto": 22.579166666667,
+  "manova": [
+    {
+      "Grupo": "cupo",
+      "Pillai": 0.1051097598169,
+      "Wilks": 0.8956709520394,
+      "p_Holm": 0,
+      "Variacion_entre_pct": 1.771815836115,
+      "Variacion_nivel_pct": 0.9981360182211,
+      "Variacion_perfil_pct": 3.293049519321,
+      "Acierto_LDA_pct": 41.065482796892,
+      "Base_mayoritaria_pct": 25.593784683685,
+      "Acierto_balanceado_pct": 41.070403671327,
+      "p_Box": 0,
+      "p_Wald": 0,
+      "_row": "cupo"
+    },
+    {
+      "Grupo": "estado",
+      "Pillai": 0.6789767201533,
+      "Wilks": 0.4233034471367,
+      "p_Holm": 0,
+      "Variacion_entre_pct": 25.026673613666,
+      "Variacion_nivel_pct": 32.002211882201,
+      "Variacion_perfil_pct": 11.311150050596,
+      "Acierto_LDA_pct": 63.529411764706,
+      "Base_mayoritaria_pct": 49.089900110988,
+      "Acierto_balanceado_pct": 41.872566728156,
+      "p_Box": 0,
+      "p_Wald": 0,
+      "_row": "estado"
+    }
+  ],
+  "factorial": [
+    {
+      "Metodo": "PCFA",
+      "Comun_media_pct": 62.098825550616,
+      "RMSR": 0.0527898997173,
+      "Error_maximo": 0.1368968040509,
+      "Seleccionados": 6000,
+      "Salen_respecto_PF": 160,
+      "Entran_respecto_PF": 160,
+      "Impago_top_pct": 19.933333333333
+    },
+    {
+      "Metodo": "PF",
+      "Comun_media_pct": 60.581137797519,
+      "RMSR": 0.04358995993566,
+      "Error_maximo": 0.161491121543,
+      "Seleccionados": 6000,
+      "Salen_respecto_PF": 0,
+      "Entran_respecto_PF": 0,
+      "Impago_top_pct": 20.283333333333
+    },
+    {
+      "Metodo": "ML (contraste)",
+      "Comun_media_pct": 60.539184322323,
+      "RMSR": 0.04401441456038,
+      "Error_maximo": 0.1648525237191,
+      "Seleccionados": 6000,
+      "Salen_respecto_PF": 79,
+      "Entran_respecto_PF": 79,
+      "Impago_top_pct": 20.416666666667
+    }
+  ],
+  "reglas": [
+    {
+      "Regla": "Cupo bajo",
+      "Evaluables": 30000,
+      "Seleccionados": 7676,
+      "Seleccionados con impago": 2440,
+      "Seleccionados sin impago": 5236,
+      "Impagos fuera de revisión": 4196,
+      "Impagos capturados (%)": 36.769138034961,
+      "Impago entre seleccionados (%)": 31.787389265242
+    },
+    {
+      "Regla": "2+ meses de atraso",
+      "Evaluables": 30000,
+      "Seleccionados": 3130,
+      "Seleccionados con impago": 2177,
+      "Seleccionados sin impago": 953,
+      "Impagos fuera de revisión": 4459,
+      "Impagos capturados (%)": 32.805907172996,
+      "Impago entre seleccionados (%)": 69.552715654952
+    }
+  ],
+  "tasas": [
+    {
+      "Estado": "Sin actividad",
+      "Clientes": 2759,
+      "Impagos": 365,
+      "Impago observado (%)": 13.229430953244
+    },
+    {
+      "Estado": "Pago puntual",
+      "Clientes": 5686,
+      "Impagos": 954,
+      "Impago observado (%)": 16.778051354203
+    },
+    {
+      "Estado": "Crédito rotativo",
+      "Clientes": 14737,
+      "Impagos": 1888,
+      "Impago observado (%)": 12.811291307593
+    },
+    {
+      "Estado": "1 mes de atraso",
+      "Clientes": 3688,
+      "Impagos": 1252,
+      "Impago observado (%)": 33.947939262473
+    },
+    {
+      "Estado": "2+ meses de atraso",
+      "Clientes": 3130,
+      "Impagos": 2177,
+      "Impago observado (%)": 69.552715654952
+    }
+  ],
+  "revision_ampliada": [
+    {
+      "Regla": "Al menos 1 mes de atraso",
+      "Evaluables": 30000,
+      "Seleccionados": 6818,
+      "Seleccionados con impago": 3429,
+      "Seleccionados sin impago": 3389,
+      "Impagos fuera de revisión": 3207,
+      "Impagos capturados (%)": 51.672694394213,
+      "Impago entre seleccionados (%)": 50.293341155764
+    }
+  ],
+  "pf2_comun_max": 2.141071703907,
+  "pf2_valido": false,
+  "pf2_advertencias": "An ultra-Heywood case was detected.  Examine the results carefully",
+  "casos": [
+    {
+      "Caso": "A",
+      "Fila_CSV": 17235,
+      "Motivo": "A: atraso que el resumen de facturación deja fuera",
+      "Cupo_NT": 80000,
+      "PAY_0": 2,
+      "Factura_sep_NT": 22001,
+      "Abono_sep_NT": 2000,
+      "Impago_observado": "Sí",
+      "D2": 17.620327610694,
+      "Atipico": false,
+      "C1": -1.104339022909,
+      "C_facturacion": -1.104339022909,
+      "C_atraso": 3.166037007844,
+      "Seleccion_C1": false,
+      "Puntaje_PCFA": -0.8875143831566,
+      "Puntaje_PF": -0.3355194933412,
+      "Seleccion_PCFA": false,
+      "Seleccion_PF": false,
+      "Grupo_cupo": "Medio-bajo",
+      "Grupo_estado": "2+ meses de atraso",
+      "Nivel_MANOVA": 0.1701041824503
+    },
+    {
+      "Caso": "B",
+      "Fila_CSV": 28536,
+      "Motivo": "B: cambia de selección al pasar de PCFA a PF",
+      "Cupo_NT": 120000,
+      "PAY_0": -1,
+      "Factura_sep_NT": 66551,
+      "Abono_sep_NT": 2429,
+      "Impago_observado": "No",
+      "D2": 1.225384390328,
+      "Atipico": false,
+      "C1": 0.8381945876766,
+      "C_facturacion": 0.8381945876766,
+      "C_atraso": -0.6718250507766,
+      "Seleccion_C1": false,
+      "Puntaje_PCFA": 0.9609240440393,
+      "Puntaje_PF": 0.4257145954952,
+      "Seleccion_PCFA": false,
+      "Seleccion_PF": true,
+      "Grupo_cupo": "Medio-bajo",
+      "Grupo_estado": "Pago puntual",
+      "Nivel_MANOVA": 0.5334391874773
+    },
+    {
+      "Caso": "C",
+      "Fila_CSV": 3417,
+      "Motivo": "C: facturación alta compartida sin atraso de 2+ meses",
+      "Cupo_NT": 130000,
+      "PAY_0": 0,
+      "Factura_sep_NT": 125780,
+      "Abono_sep_NT": 6500,
+      "Impago_observado": "No",
+      "D2": 1.116002051127,
+      "Atipico": false,
+      "C1": 2.842090653823,
+      "C_facturacion": 2.842090653823,
+      "C_atraso": -0.3565680058171,
+      "Seleccion_C1": true,
+      "Puntaje_PCFA": 2.941255727543,
+      "Puntaje_PF": 1.275503696317,
+      "Seleccion_PCFA": true,
+      "Seleccion_PF": true,
+      "Grupo_cupo": "Medio-bajo",
+      "Grupo_estado": "Crédito rotativo",
+      "Nivel_MANOVA": 0.7139884527314
+    }
+  ]
+}

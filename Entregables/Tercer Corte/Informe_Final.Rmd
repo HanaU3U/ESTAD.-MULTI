@@ -1,0 +1,1021 @@
+---
+title: "Perfilamiento de clientes: a quién revisar primero"
+subtitle: "Entrega final · Diagnóstico de cartera con PCA, PCFA, PF y MANOVA"
+author: |
+  Juan Pablo Mosquera Marin - 20221020026  
+  Ana Laura Morcote Chacon - 20221020010  
+  Hana Sofia Pinilla Manrique - 20221020092  
+  Juan David Amaya Patiño - 20221020057
+date: "3 de diciembre de 2026"
+output:
+  html_document:
+    toc: true
+    toc_float: true
+    toc_depth: 2
+    theme: cosmo
+    highlight: tango
+    self_contained: true
+    code_folding: show
+    code_download: true
+    number_sections: false
+---
+
+```{r calculos, include=FALSE}
+if (.Platform$OS.type == "windows" && !l10n_info()[["UTF-8"]]) {
+  invisible(Sys.setlocale("LC_CTYPE", "Spanish_Colombia.utf8"))
+}
+knitr::opts_chunk$set(echo=TRUE, message=FALSE, warning=TRUE, fig.width=11,
+                      fig.height=6, fig.align="center", dpi=150, cache=FALSE, dev="ragg_png")
+# Entrega final. Ejecutar desde esta carpeta o mediante Informe_Final.Rmd.
+# Los ajustes no reciben el impago como predictor, componente ni factor.
+paquetes <- c("ggplot2", "dplyr", "tidyr", "knitr", "psych", "MASS", "jsonlite", "ragg")
+faltan <- paquetes[!vapply(paquetes, requireNamespace, logical(1), quietly = TRUE)]
+if (length(faltan)) stop("Faltan paquetes: ", paste(faltan, collapse = ", "))
+library(ggplot2)
+library(dplyr)
+library(tidyr)
+options(scipen = 6)
+if (.Platform$OS.type == "windows") grDevices::windowsFonts(Arial = grDevices::windowsFont("Arial"))
+fmt <- function(x, dig = 1) formatC(x, format = "f", digits = dig,
+                                  big.mark = ".", decimal.mark = ",")
+fp <- function(x) ifelse(x < .001, "< 0,001", fmt(x, 3))
+tabla <- function(x, caption = NULL, digits = 2) {
+  knitr::kable(x, format = "html", row.names = FALSE, caption = caption,
+               digits = digits, format.args = list(decimal.mark = ",", big.mark = "."))
+}
+paleta <- c("#176B87", "#D45D35", "#2E8B70", "#8056A5", "#555555")
+theme_set(theme_minimal(base_size = 13, base_family = "Arial") +
+            theme(legend.position = "bottom", panel.grid.minor = element_blank(),
+                  plot.title = element_text(face = "bold", color = "#173B52"),
+                  plot.margin = margin(12, 16, 12, 12)))
+buscar_raiz <- function(p = getwd()) {
+  p <- normalizePath(p, winslash = "/", mustWork = TRUE)
+  repeat {
+    if (file.exists(file.path(p, "DATASET", "datos_credit.csv"))) return(p)
+    padre <- dirname(p)
+    if (identical(p, padre)) stop("No se encuentra la carpeta DATASET.")
+    p <- padre
+  }
+}
+raiz <- buscar_raiz()
+salida <- file.path(raiz, "Entregables", "Tercer Corte")
+dir.create(file.path(salida, "resultados"), showWarnings = FALSE)
+dir.create(file.path(salida, "figuras"), showWarnings = FALSE)
+base <- read.csv(file.path(raiz, "DATASET", "datos_credit.csv"),
+                 check.names = FALSE, fileEncoding = "UTF-8")
+facturas <- paste0("BILL_AMT", 1:6)
+pagos <- paste0("PAY_AMT", 1:6)
+estados <- c("PAY_0", paste0("PAY_", 2:6))
+continuas <- c("LIMIT_BAL", "AGE", facturas, pagos)
+explicativas <- c("LIMIT_BAL", "SEX", "EDUCATION", "MARRIAGE", "AGE", estados, facturas, pagos)
+respuesta <- "default payment next month"
+stopifnot(all(c(explicativas, respuesta) %in% names(base)))
+validas <- apply(as.matrix(base[c(explicativas, respuesta)]), 1, function(x) all(is.finite(x)))
+datos <- base[validas, explicativas]
+fila_csv <- which(validas)
+n <- nrow(datos)
+impago <- base[[respuesta]][validas] == 1
+stopifnot(all(base[[respuesta]][validas] %in% 0:1), all(datos$LIMIT_BAL > 0),
+          all(as.matrix(datos[pagos]) >= 0))
+duplicadas <- sum(duplicated(datos))
+educ_corregida <- sum(datos$EDUCATION %in% c(0, 5, 6))
+mar_corregido <- sum(datos$MARRIAGE == 0)
+datos$EDUCATION[datos$EDUCATION %in% c(0, 5, 6)] <- 4
+datos$MARRIAGE[datos$MARRIAGE == 0] <- 3
+atraso <- datos$PAY_0 >= 2
+meses_atraso <- rowSums(datos[estados] >= 1)
+uso_cupo <- datos$BILL_AMT1 / datos$LIMIT_BAL
+
+# Mahalanobis: misma transformación del segundo corte, sin eliminar extremos.
+M <- as.matrix(datos[continuas])
+Mt <- M
+Mt[, "LIMIT_BAL"] <- log(M[, "LIMIT_BAL"])
+Mt[, facturas] <- sign(M[, facturas]) * log1p(abs(M[, facturas]))
+Mt[, pagos] <- log1p(M[, pagos])
+d2_crudo <- mahalanobis(M, colMeans(M), cov(M))
+d2 <- mahalanobis(Mt, colMeans(Mt), cov(Mt))
+corte_d2 <- qchisq(.99, ncol(Mt))
+atipico <- d2 > corte_d2
+extremo_uni <- apply(abs(scale(Mt)) > 3, 1, any)
+
+# PCA numérico: referencia idéntica al segundo corte, sin transformar los montos.
+pca_num <- prcomp(M, center = TRUE, scale. = TRUE)
+pct_num <- 100 * pca_num$sdev^2 / sum(pca_num$sdev^2)
+k80_num <- which(cumsum(pct_num) > 80)[1]
+
+# PCA mixto: conserva los 26 campos de la entrega anterior, sin respuesta ni fila.
+X <- cbind(M,
+  EDUCATION = unname(c("1" = 3, "2" = 2, "3" = 1, "4" = 0)[as.character(datos$EDUCATION)]),
+  pmax(as.matrix(datos[estados]), 0),
+  SEX_Hombre = as.numeric(datos$SEX == 1), SEX_Mujer = as.numeric(datos$SEX == 2),
+  MARRIAGE_Casado = as.numeric(datos$MARRIAGE == 1),
+  MARRIAGE_Soltero = as.numeric(datos$MARRIAGE == 2),
+  MARRIAGE_Otros = as.numeric(datos$MARRIAGE == 3))
+X <- X[, apply(X, 2, sd) > 0, drop = FALSE]
+pca <- prcomp(X, center = TRUE, scale. = TRUE)
+bloque <- function(v) colSums(pca$rotation[v, , drop = FALSE]^2)[1:4]
+k_fact <- which.max(bloque(facturas))
+orden_atr <- order(bloque(estados), decreasing = TRUE)
+k_atr <- if (orden_atr[1] != k_fact) orden_atr[1] else orden_atr[2]
+for (k in seq_len(ncol(pca$rotation))) {
+  ancla <- if (k == k_fact) sum(pca$rotation[facturas, k]) else
+    if (k == k_atr) sum(pca$rotation[estados, k]) else
+      pca$rotation[which.max(abs(pca$rotation[, k])), k]
+  if (ancla < 0) {
+    pca$rotation[, k] <- -pca$rotation[, k]
+    pca$x[, k] <- -pca$x[, k]
+  }
+}
+lambda <- pca$sdev^2
+pct <- 100 * lambda / sum(lambda)
+acum <- cumsum(pct)
+k80 <- which(acum > 80)[1]
+Z_pca <- scale(X)
+stopifnot(abs(sum(lambda) - ncol(X)) < 1e-8,
+          max(abs(Z_pca - pca$x %*% t(pca$rotation))) < 1e-8)
+reparto <- data.frame(Componente = seq_along(pct), Autovalor = lambda,
+                      Porcentaje = pct, Acumulado = acum)
+# Presupuesto común: exactamente el 20 %, desempate reproducible por fila del CSV.
+top20 <- function(s) rank(-s, ties.method = "first") <= ceiling(.20 * length(s))
+solo_c1 <- top20(pca$x[, 1])
+costo_pca <- data.frame(
+  Criterio = c("20 % superior de C1", "PAY_0 de 2 o más meses"),
+  Seleccionados = c(sum(solo_c1), sum(atraso)),
+  Con_atraso_2mas = c(sum(solo_c1 & atraso), sum(atraso)),
+  Atraso_2mas_fuera = c(sum(!solo_c1 & atraso), 0))
+# Cortes del mapa orientados a la pregunta del banco: p80 de facturación y atraso.
+Cf <- pca$x[, k_fact]; Ca <- pca$x[, k_atr]
+umbral_fact <- unname(quantile(Cf, .80))
+umbral_atr <- unname(quantile(Ca, .80))
+
+# Factorial: mismas nueve variables elegidas en el aporte del 2 de diciembre.
+vars_fa <- c("LIMIT_BAL", "AGE", facturas, "PAY_AMT6")
+Y <- as.matrix(datos[vars_fa]); Z_fa <- scale(Y); R_fa <- cor(Y)
+kmo14 <- psych::KMO(cor(M)); kmo9 <- psych::KMO(R_fa)
+kmo_tabla <- data.frame(Variable = continuas, MSA_14 = unname(kmo14$MSAi),
+                        MSA_9 = unname(kmo9$MSAi[match(continuas, vars_fa)]))
+pcfa <- psych::principal(Y, nfactors = 1, rotate = "none", scores = FALSE)
+pf <- psych::fa(Y, nfactors = 1, fm = "pa", rotate = "none", scores = "regression",
+                max.iter = 10000, min.err = 1e-8)
+ml <- factanal(Y, factors = 1, rotation = "none")
+orientar <- function(L) if (L["BILL_AMT4"] < 0) -L else L
+L_pc <- orientar(pcfa$loadings[, 1])
+L_pf <- orientar(pf$loadings[, 1])
+L_ml <- orientar(ml$loadings[, 1])
+stopifnot(all(L_pf^2 >= 0), all(L_pf^2 <= 1))
+score_pc <- as.numeric(Z_fa %*% (L_pc / sqrt(sum(L_pc^2))))
+score_pf <- as.numeric(Z_fa %*% solve(R_fa, L_pf))
+score_ml <- as.numeric(Z_fa %*% solve(R_fa, L_ml))
+sel_pc <- top20(score_pc); sel_pf <- top20(score_pf)
+sel_ml <- top20(score_ml)
+evaluar_L <- function(L, nombre, sel) {
+  E <- R_fa - tcrossprod(L)
+  e <- E[upper.tri(E)]
+  data.frame(Metodo = nombre, Comun_media_pct = 100 * mean(L^2),
+             RMSR = sqrt(mean(e^2)), Error_maximo = max(abs(e)),
+             Seleccionados = sum(sel), Salen_respecto_PF = sum(sel_pf & !sel),
+             Entran_respecto_PF = sum(!sel_pf & sel),
+             Impago_top_pct = 100 * mean(impago[sel]))
+}
+comparacion_fa <- rbind(evaluar_L(L_pc, "PCFA", sel_pc),
+                        evaluar_L(L_pf, "PF", sel_pf), evaluar_L(L_ml, "ML (contraste)", sel_ml))
+cargas <- data.frame(Variable = vars_fa, Carga_PCFA = L_pc, Carga_PF = L_pf,
+                     Comun_PCFA_pct = 100 * L_pc^2, Comun_PF_pct = 100 * L_pf^2,
+                     Propia_PCFA_pct = 100 * (1 - L_pc^2), Propia_PF_pct = 100 * (1 - L_pf^2))
+cargas_largas <- cargas %>% select(Variable, Comun_PCFA_pct, Comun_PF_pct) %>%
+  pivot_longer(-Variable, names_to = "Metodo", values_to = "Comun") %>%
+  mutate(Metodo = ifelse(Metodo == "Comun_PCFA_pct", "PCFA", "PF"),
+         Variable = factor(Variable, levels = rev(vars_fa)))
+residuales <- R_fa - tcrossprod(L_pf)
+ind <- which(upper.tri(residuales), arr.ind = TRUE)
+pares <- data.frame(Variable_1 = vars_fa[ind[, 1]], Variable_2 = vars_fa[ind[, 2]],
+                    Observada = R_fa[ind], Reproducida_PF = tcrossprod(L_pf)[ind],
+                    Residual_PF = residuales[ind])
+pares <- pares[order(abs(pares$Residual_PF), decreasing = TRUE), ]
+# Dos factores: sensibilidad al número de dimensiones, no segunda etiqueta firme.
+pc2 <- psych::principal(Y, nfactors = 2, rotate = "oblimin", scores = FALSE)
+pf2_advertencias <- character()
+pf2 <- withCallingHandlers(
+  psych::fa(Y, nfactors = 2, fm = "pa", rotate = "oblimin", scores = "none",
+            max.iter = 10000, min.err = 1e-8),
+  warning = function(w) {
+    pf2_advertencias <<- c(pf2_advertencias, conditionMessage(w))
+    invokeRestart("muffleWarning")
+  })
+pf2_comun_max <- max(pf2$communality)
+pf2_valido <- pf2_comun_max <= 1 && !length(pf2_advertencias)
+alinear2 <- function(modelo) {
+  L <- unclass(modelo$loadings)
+  ord <- order(-colSums(abs(L[facturas, , drop = FALSE])))
+  L <- L[, ord, drop = FALSE]
+  for (j in 1:2) {
+    a <- if (j == 1) "BILL_AMT4" else rownames(L)[which.max(abs(L[, j]))]
+    if (L[a, j] < 0) L[, j] <- -L[, j]
+  }
+  L
+}
+L_pc2 <- alinear2(pc2); L_pf2 <- alinear2(pf2)
+sensibilidad2 <- data.frame(Variable = vars_fa, PCFA_1 = L_pc2[, 1], PCFA_2 = L_pc2[, 2],
+                            PF_1 = L_pf2[, 1], PF_2 = L_pf2[, 2])
+
+# MANOVA: cálculo de Ana conservado y aislado para no pisar objetos PCA/factorial.
+# Adaptado de Ejercicios/manova.Rmd, commit e877e60.
+ana <- local({
+# Buscar la raíz desde la carpeta de tejido, sin depender de una ruta personal.
+buscar_raiz <- function(inicio = getwd()) {
+  p <- normalizePath(inicio, winslash = "/", mustWork = TRUE)
+  repeat {
+    if (file.exists(file.path(p, "DATASET", "datos_credit.csv"))) return(p)
+    padre <- dirname(p)
+    if (identical(padre, p)) stop("No se encuentra DATASET/datos_credit.csv.")
+    p <- padre
+  }
+}
+raiz <- buscar_raiz()
+archivo <- file.path(raiz, "DATASET", "datos_credit.csv")
+base <- read.csv(archivo, check.names = FALSE, fileEncoding = "UTF-8")
+necesarias <- c("LIMIT_BAL", "AGE", "PAY_0", paste0("BILL_AMT", 1:6),
+               paste0("PAY_AMT", 1:6), "default payment next month")
+stopifnot(all(necesarias %in% names(base)))
+stopifnot(all(vapply(base[necesarias], is.numeric, logical(1))))
+base$fila_csv <- seq_len(nrow(base)) # Fila de datos, excluyendo el encabezado; no es ID original.
+stopifnot(all(base$LIMIT_BAL[!is.na(base$LIMIT_BAL)] > 0),
+          all(base$PAY_0[!is.na(base$PAY_0)] %in% c(-2:9)),
+          all(base[["default payment next month"]][!is.na(base[["default payment next month"]])] %in% 0:1))
+stopifnot(all(as.matrix(base[paste0("PAY_AMT", 1:6)]) >= 0, na.rm = TRUE))
+
+# Los cuartiles se calculan ANTES de cualquier exclusión, como en correspondencias.
+cortes <- quantile(base$LIMIT_BAL, 0:4 / 4, na.rm = TRUE, type = 7, names = FALSE)
+stopifnot(length(unique(cortes)) == 5L)
+niv_cupo <- c("Bajo", "Medio-bajo", "Medio-alto", "Alto")
+niv_estado <- c("Sin actividad", "Pago puntual", "Crédito rotativo",
+                "1 mes de atraso", "2+ meses de atraso")
+base$cupo <- cut(base$LIMIT_BAL, cortes, include.lowest = TRUE,
+                 right = TRUE, labels = niv_cupo)
+base$estado <- factor(ifelse(base$PAY_0 == -2, niv_estado[1],
+                      ifelse(base$PAY_0 == -1, niv_estado[2],
+                      ifelse(base$PAY_0 == 0, niv_estado[3],
+                      ifelse(base$PAY_0 == 1, niv_estado[4], niv_estado[5])))),
+                      levels = niv_estado)
+
+# Contrastar límites y pertenencias con las exportaciones existentes del BI.
+ruta_lim <- file.path(raiz, "DATASET", "BI_segundo_corte", "15_limites_categorias.csv")
+ruta_cat <- file.path(raiz, "DATASET", "BI_segundo_corte", "02_clientes_categorias.csv")
+control_bi <- "No se encontraron exportaciones del BI para contrastar."
+if (file.exists(ruta_lim) && file.exists(ruta_cat)) {
+  lim_bi <- read.csv(ruta_lim, fileEncoding = "UTF-8")
+  lim_bi <- lim_bi[lim_bi$variable == "LIMIT_BAL", ]
+  lim_bi <- lim_bi[order(lim_bi$orden), ]
+  cat_bi <- read.csv(ruta_cat, fileEncoding = "UTF-8")
+  stopifnot(isTRUE(all.equal(cortes, c(lim_bi$limite_inferior[1], lim_bi$limite_superior))))
+  # La comparación es por posición de la exportación, comprobando PAY_0 y ambos grupos.
+  stopifnot(nrow(base) == nrow(cat_bi),
+            identical(as.numeric(base$PAY_0), as.numeric(cat_bi$PAY_0_original)),
+            identical(as.integer(base$cupo), as.integer(cat_bi$orden_grupo_limite)),
+            identical(as.integer(base$estado), as.integer(cat_bi$orden_estado_pago)))
+  control_bi <- "Los límites y las pertenencias de los dos grupos coinciden fila a fila con el BI; solo cambian las etiquetas."
+}
+variables_modelo <- c("LIMIT_BAL", "PAY_0", paste0("BILL_AMT", 1:6), paste0("PAY_AMT", 1:6))
+valida <- apply(as.matrix(base[variables_modelo]), 1, function(x) all(is.finite(x)))
+d <- base[valida, ]
+n_excluidos <- sum(!valida)
+stopifnot(all(table(d$cupo) > 5), all(table(d$estado) > 5))
+X <- data.frame(
+  factura_previa = rowMeans(d[paste0("BILL_AMT", 2:6)]),
+  factura_sep = d$BILL_AMT1,
+  abono_previo = rowMeans(d[paste0("PAY_AMT", 2:6)]),
+  abono_sep = d$PAY_AMT1
+)
+etiquetas <- c(factura_previa = "Factura media\nabril–agosto",
+               factura_sep = "Factura\nseptiembre",
+               abono_previo = "Abono medio\nabril–agosto",
+               abono_sep = "Abono\nseptiembre")
+etiquetas_tabla <- gsub("\n", " ", etiquetas)
+transformar <- function(x) {
+  out <- x
+  out[1:2] <- lapply(x[1:2], function(v) sign(v) * log1p(abs(v)))
+  out[3:4] <- lapply(x[3:4], log1p)
+  as.matrix(out)
+}
+L <- transformar(X)
+Z <- scale(L)
+nivel <- rowMeans(Z)
+P <- sweep(Z, 1, nivel, "-")
+# Las cuatro columnas centradas suman cero: se usan tres contrastes independientes.
+stopifnot(max(abs(rowSums(P))) < 1e-10, qr(P)$rank == 3L)
+
+# División común a los dos análisis; preserva aproximadamente cada cruce de grupos.
+# Los cuartiles definen segmentos descriptivos fijos de esta cartera, no un modelo nuevo.
+set.seed(20261203)
+estratos <- interaction(d$cupo, d$estado, drop = TRUE)
+entrena <- sort(unlist(lapply(split(seq_len(nrow(d)), estratos),
+                             function(i) sample(i, floor(0.70 * length(i))))))
+prueba <- setdiff(seq_len(nrow(d)), entrena)
+centro_entrena <- colMeans(L[entrena, , drop = FALSE])
+sd_entrena <- apply(L[entrena, , drop = FALSE], 2, sd)
+Z_entrena <- scale(L[entrena, ], center = centro_entrena, scale = sd_entrena)
+Z_prueba <- scale(L[prueba, ], center = centro_entrena, scale = sd_entrena)
+eta <- function(y, grupo) {
+  y <- as.matrix(y)
+  ajuste <- lm(y ~ grupo)
+  total <- sum(scale(y, center = TRUE, scale = FALSE)^2)
+  1 - sum(residuals(ajuste)^2) / total
+}
+extraer <- function(y, grupo) {
+  ajuste <- manova(as.matrix(y) ~ grupo)
+  w <- summary(ajuste, test = "Wilks")$stats[1, ]
+  p <- summary(ajuste, test = "Pillai")$stats[1, ]
+  list(ajuste = ajuste, wilks = unname(w["Wilks"]), pillai = unname(p["Pillai"]),
+       p = unname(p["Pr(>F)"]), pw = unname(w["Pr(>F)"]),
+       F = unname(p["approx F"]), gl1 = unname(p["num Df"]), gl2 = unname(p["den Df"]),
+       eta = eta(y, grupo))
+}
+# M de Box con corrección chi-cuadrado (Morrison, 1976; misma aproximación que biotools).
+# Se implementa aquí para no instalar paquetes durante el tejido.
+box_m <- function(y, grupo) {
+  lista <- split(seq_len(nrow(y)), grupo)
+  ns <- lengths(lista); p <- ncol(y); k <- length(lista); N <- sum(ns)
+  covs <- lapply(lista, function(i) cov(y[i, , drop = FALSE]))
+  stopifnot(all(vapply(covs, function(s) min(eigen(s, symmetric = TRUE)$values) > 0, logical(1))))
+  pooled <- Reduce(`+`, Map(function(s, n) (n - 1) * s, covs, ns)) / (N - k)
+  ld <- function(s) as.numeric(determinant(s, logarithm = TRUE)$modulus)
+  M <- (N - k) * ld(pooled) - sum((ns - 1) * vapply(covs, ld, numeric(1)))
+  c1 <- (sum(1 / (ns - 1)) - 1 / (N - k)) * (2 * p^2 + 3 * p - 1) /
+    (6 * (p + 1) * (k - 1))
+  chi <- M * (1 - c1); gl <- (k - 1) * p * (p + 1) / 2
+  list(M = M, chi = chi, gl = gl, p = pchisq(chi, gl, lower.tail = FALSE))
+}
+# Comprobación adicional de igualdad de medias con covarianzas distintas por grupo.
+# Wald asintótico: C compara cada media con la del último grupo; V contiene S_g/n_g.
+# Requiere observaciones independientes y tamaños grandes; no es una prueba exacta.
+wald_grupos <- function(y, grupo) {
+  ids <- split(seq_len(nrow(y)), grupo); p <- ncol(y); k <- length(ids)
+  medias <- unlist(lapply(ids, function(i) colMeans(y[i, , drop = FALSE])), use.names = FALSE)
+  V <- matrix(0, k * p, k * p)
+  for (j in seq_len(k)) {
+    pos <- ((j - 1) * p + 1):(j * p)
+    V[pos, pos] <- cov(y[ids[[j]], , drop = FALSE]) / length(ids[[j]])
+  }
+  C <- kronecker(cbind(diag(k - 1), -rep(1, k - 1)), diag(p))
+  delta <- C %*% medias
+  W <- as.numeric(crossprod(delta, solve(C %*% V %*% t(C), delta)))
+  gl <- p * (k - 1)
+  list(W = W, gl = gl, p = pchisq(W, gl, lower.tail = FALSE))
+}
+analizar <- function(grupo) {
+  g <- droplevels(grupo)
+  a <- extraer(Z, g)
+  a$perfil <- extraer(P[, 1:3], g)
+  a$eta_perfil <- eta(P, g) # Las cuatro columnas cuentan para describir la variación.
+  a$eta_nivel <- eta(nivel, g)
+  a$eta_variable <- vapply(seq_len(ncol(Z)), function(j) eta(Z[, j], g), numeric(1))
+  a$crudo <- extraer(scale(X), g)
+  a$box <- box_m(Z, g)
+  a$wald <- wald_grupos(Z, g)
+  a$wald_perfil <- wald_grupos(P[, 1:3], g)
+  modelo <- MASS::lda(x = Z_entrena, grouping = g[entrena])
+  pred <- predict(modelo, Z_prueba)$class
+  a$confusion <- table(Real = g[prueba], Asignado = factor(pred, levels = levels(g)))
+  a$recall <- diag(a$confusion) / rowSums(a$confusion)
+  mayor <- names(which.max(table(g[entrena])))
+  a$mayor <- mayor
+  a$acierto <- mean(pred == g[prueba])
+  a$base <- mean(g[prueba] == mayor)
+  a$balanceado <- mean(a$recall)
+  a$grupo <- g
+  a
+}
+res <- list(cupo = analizar(d$cupo), estado = analizar(d$estado))
+# Holm protege la familia de los dos MANOVA principales; perfiles forman otra familia.
+p_holm <- p.adjust(vapply(res, function(a) a$p, numeric(1)), method = "holm")
+p_perfil_holm <- p.adjust(vapply(res, function(a) a$perfil$p, numeric(1)), method = "holm")
+
+imprimir_analisis <- function(a, clave, titulo) {
+  g <- a$grupo
+  colores <- setNames(paleta[seq_along(levels(g))], levels(g))
+  cat("\n\n## Promedios: qué cambia\n\n")
+  medias <- as.data.frame(X) %>% mutate(Grupo = g) %>%
+    group_by(Grupo) %>% summarise(across(everything(), mean), .groups = "drop")
+  names(medias)[-1] <- etiquetas_tabla
+  tabla(medias, "Promedios en NT$. Un promedio no representa a todos los clientes.", 0)
+  largo <- data.frame(Z, Grupo = g, check.names = FALSE) %>%
+    pivot_longer(-Grupo, names_to = "Variable", values_to = "Valor") %>%
+    group_by(Grupo, Variable) %>% summarise(Media = mean(Valor), .groups = "drop") %>%
+    mutate(Variable = factor(Variable, levels = names(etiquetas), labels = etiquetas))
+  print(ggplot(largo, aes(Variable, Media, color = Grupo, group = Grupo, shape = Grupo)) +
+          geom_hline(yintercept = 0, color = "grey65", linetype = 2) +
+          geom_line(linewidth = 0.8) + geom_point(size = 3) +
+          scale_color_manual(values = colores) +
+          labs(title = paste("Promedios según", titulo),
+               subtitle = "Escala transformada y estandarizada · 0 = promedio de toda la muestra",
+               x = NULL, y = "Promedio estandarizado") +
+          guides(color = guide_legend(nrow = 2), shape = guide_legend(nrow = 2)))
+  medias_z <- aggregate(Z, list(Grupo = g), mean)
+  rango <- vapply(medias_z[-1], function(x) diff(range(x)), numeric(1))
+  j <- which.max(rango)
+  valores <- medias_z[[j + 1]]
+  cat("\n\n**Qué veo:** la mayor distancia entre promedios aparece en **", etiquetas_tabla[j],
+      "**: ", fmt(rango[j], 2), " desviaciones estándar; **", as.character(medias_z$Grupo[which.max(valores)]),
+      "** tiene el promedio mayor y **", as.character(medias_z$Grupo[which.min(valores)]), "** el menor. ",
+      "**Qué significa:** los grupos tienen distinto volumen relativo en esa medida. ",
+      "**Qué decide el banco:** usar el perfil como contexto para el análisis de riesgo, sin enviar o excluir a una persona solo por el promedio de su grupo.\n\n", sep = "")
+
+  cat("\n\n## ¿Hay diferencias y qué tan grandes son?\n\n")
+  tabla(data.frame(Prueba = c("Pillai (principal)", "Wilks (referencia)"),
+                   `Estadístico` = c(a$pillai, a$wilks),
+                   `Valor p` = fp(c(a$p, a$pw)), check.names = FALSE), digits = 4)
+  cat("Pillai: F aproximada = **", fmt(a$F, 2), "**, con ", fmt(a$gl1, 0), " y ",
+      fmt(a$gl2, 0), " grados de libertad. Valor p de Pillai ajustado por Holm para los dos análisis: **",
+      fp(p_holm[clave]), "**.\n\n", sep = "")
+  tabla(data.frame(Medida = c("Variación estandarizada entre grupos (%)",
+                              "Variación del nivel entre grupos (%)", "Índice 1 − Wilks (escala 0–1)"),
+                   Resultado = c(fmt(100 * a$eta, 1), fmt(100 * a$eta_nivel, 1), fmt(1 - a$wilks, 4))),
+        "El porcentaje de variación y el índice de Wilks son medidas distintas.")
+  efectos <- data.frame(Variable = factor(etiquetas, levels = rev(etiquetas)),
+                        Porcentaje = 100 * a$eta_variable)
+  print(ggplot(efectos, aes(Porcentaje, Variable)) + geom_col(fill = "#0072B2", width = 0.6) +
+          geom_text(aes(label = paste0(fmt(Porcentaje), " %")), hjust = -0.15, size = 4) +
+          scale_x_continuous(limits = c(0, max(efectos$Porcentaje) * 1.25),
+                             labels = function(x) paste0(fmt(x, 0), " %")) +
+          labs(title = "Cuánto varía entre grupos cada medida", subtitle = "El resto varía dentro de los grupos",
+               x = "Porcentaje de variación estandarizada entre grupos", y = NULL))
+  cat("\n\n**Qué veo:** ", if (p_holm[clave] < .05) "hay evidencia de diferencias conjuntas" else "no hay evidencia suficiente de diferencias conjuntas",
+      "; el grupo se asocia con **", fmt(100 * a$eta), " %** de la variación estandarizada. ",
+      "El **", fmt(100 * (1 - a$eta)), " %** queda dentro de los grupos. ",
+      "**Qué significa:** un valor p pequeño no indica que todos los grupos sean distintos entre sí ni que estén separados. ",
+      "**Qué decide el banco:** no convertir una diferencia estadística en una regla de revisión; primero debe contrastarla con los impagos y las omisiones de la sección 8.\n\n", sep = "")
+
+  cat("\n\n## ¿Cambia el nivel o también el perfil?\n\n")
+  perfil <- data.frame(P, Grupo = g, check.names = FALSE) %>%
+    pivot_longer(-Grupo, names_to = "Variable", values_to = "Valor") %>%
+    group_by(Grupo, Variable) %>% summarise(Media = mean(Valor), .groups = "drop") %>%
+    mutate(Variable = factor(Variable, levels = names(etiquetas), labels = etiquetas))
+  print(ggplot(perfil, aes(Variable, Media, color = Grupo, shape = Grupo, group = Grupo)) +
+          geom_hline(yintercept = 0, color = "grey60", linetype = 2) +
+          geom_line(linewidth = 0.8) + geom_point(size = 3) + scale_color_manual(values = colores) +
+          labs(title = "Perfil: qué destaca dentro de cada cliente",
+               subtitle = "Se resta a cada persona su propio nivel; se promedia después por grupo",
+               x = NULL, y = "Desvío respecto al nivel propio") +
+          guides(color = guide_legend(nrow = 2), shape = guide_legend(nrow = 2)))
+  tabla(data.frame(`Pillai del perfil` = a$perfil$pillai,
+                   `p ajustado del perfil` = fp(p_perfil_holm[clave]),
+                   `Variación del perfil entre grupos (%)` = 100 * a$eta_perfil,
+                   `1 − Wilks del perfil` = 1 - a$perfil$wilks, check.names = FALSE), digits = 4)
+  medias_p <- aggregate(P, list(Grupo = g), mean)
+  rango_p <- vapply(medias_p[-1], function(x) diff(range(x)), numeric(1))
+  jp <- which.max(rango_p)
+  vp <- medias_p[[jp + 1]]
+  cat("**Qué veo:** ", if (p_perfil_holm[clave] < .05) "también cambia el perfil" else "no se detecta una diferencia de perfil",
+      "; el **", fmt(100 * a$eta_perfil), " %** de su variación está entre grupos. ",
+      "El mayor contraste del perfil está en **", etiquetas_tabla[jp], "**: ",
+      fmt(max(vp), 2), " en ", as.character(medias_p$Grupo[which.max(vp)]), " y ",
+      fmt(min(vp), 2), " en ", as.character(medias_p$Grupo[which.min(vp)]), ". ",
+      "**Qué significa:** se comparan pesos relativos de facturación y abonos, no una tasa de pago. ",
+      "**Qué decide el banco:** distinguir el volumen general de la composición de cada cliente; ",
+      "estos porcentajes tienen denominadores distintos y no se suman.\n\n", sep = "")
+
+  cat("\n\n## ¿Separa a las personas?\n\n")
+  cat("Se ajusta un clasificador lineal (LDA) con **", fmt(length(entrena), 0),
+      " clientes** y se evalúa en **", fmt(length(prueba), 0), " distintos**, reservados desde el inicio. ",
+      "La estandarización del clasificador se aprende solo con el conjunto de ajuste. ",
+      "Se intenta reconocer el grupo, **no predecir impago**.\n\n", sep = "")
+  tabla(data.frame(Regla = c("LDA con las cuatro medidas", paste0("Decir siempre: ", a$mayor)),
+                   `Acierto en prueba (%)` = 100 * c(a$acierto, a$base), check.names = FALSE))
+  conf <- as.data.frame(prop.table(a$confusion, 1))
+  names(conf)[3] <- "Proporcion"
+  conf$Etiqueta <- paste0(fmt(100 * conf$Proporcion, 1), " %")
+  print(ggplot(conf, aes(Asignado, Real, fill = Proporcion)) +
+          geom_tile(color = "white", linewidth = 1) +
+          geom_text(aes(label = Etiqueta, color = Proporcion > .55), size = 4) +
+          scale_color_manual(values = c("FALSE" = "#243447", "TRUE" = "white"), guide = "none") +
+          scale_fill_gradient(low = "#f1f6fa", high = "#005487", limits = c(0, 1), guide = "none") +
+          scale_x_discrete(labels = envolver) + scale_y_discrete(labels = envolver, limits = rev(levels(g))) +
+          labs(title = "Dónde acierta y dónde se confunde",
+               subtitle = "Cada fila suma 100 % · los aciertos están donde coinciden los nombres",
+               x = "Grupo asignado por LDA", y = "Grupo real"))
+  tabla(data.frame(Grupo = levels(g), `Clientes en prueba` = as.integer(rowSums(a$confusion)),
+                   `Acierto dentro del grupo (%)` = 100 * a$recall, check.names = FALSE))
+  cat("**Qué veo:** LDA acierta **", fmt(100 * a$acierto), " %**, frente a **", fmt(100 * a$base),
+      " %** de la regla mayoritaria: una diferencia de **", fmt(100 * (a$acierto - a$base)),
+      " puntos porcentuales**. El promedio de aciertos dando el mismo peso a cada grupo es **",
+      fmt(100 * a$balanceado), " %** (la regla mayoritaria tendría ", fmt(100 / nlevels(g)),
+      " %). **Qué significa:** la separación debe evaluarse también en los grupos pequeños. ",
+      "**Qué decide el banco:** consultar el estado de pago registrado al priorizar la revisión; estos aciertos no indican qué tan bien se predice el impago.\n\n", sep = "")
+  peor <- which.min(a$recall)
+  cat("El grupo más difícil es **", names(a$recall)[peor], "**: solo se reconoce correctamente al **",
+      fmt(100 * a$recall[peor]), " %** de sus clientes.\n\n", sep = "")
+  print(ggplot(data.frame(Nivel = nivel, Grupo = g), aes(Nivel, color = Grupo, fill = Grupo)) +
+          geom_density(alpha = 0.10, linewidth = 0.9) + scale_color_manual(values = colores) +
+          scale_fill_manual(values = colores) +
+          labs(title = "Los grupos comparten muchos niveles de actividad",
+               subtitle = "Las curvas muestran distribuciones completas; cada una tiene área 1",
+               x = "Nivel relativo de facturación y abonos (no es riesgo)", y = "Densidad") +
+          guides(color = guide_legend(nrow = 2), fill = guide_legend(nrow = 2)))
+  cat("\n\nLas zonas donde se superponen las curvas muestran niveles compartidos por varios grupos. ",
+      "Este dibujo resume una dimensión; la evaluación LDA anterior usa las cuatro.\n\n")
+}
+impago <- d[["default payment next month"]] == 1
+reglas <- list(`Cupo bajo` = d$cupo == "Bajo", `2+ meses de atraso` = d$PAY_0 >= 2)
+evaluar_regla <- function(sel, nombre) {
+  ok <- !is.na(impago) & !is.na(sel)
+  s <- sel[ok]; y <- impago[ok]
+  data.frame(Regla = nombre, Evaluables = sum(ok), Seleccionados = sum(s),
+             `Seleccionados con impago` = sum(s & y),
+             `Seleccionados sin impago` = sum(s & !y),
+             `Impagos fuera de revisión` = sum(!s & y),
+             `Impagos capturados (%)` = 100 * sum(s & y) / sum(y),
+             `Impago entre seleccionados (%)` = 100 * mean(y[s]), check.names = FALSE)
+}
+decision <- bind_rows(Map(evaluar_regla, reglas, names(reglas)))
+tasas_estado <- data.frame(Estado = d$estado, Impago = impago) %>%
+  filter(!is.na(Impago)) %>% group_by(Estado) %>%
+  summarise(Clientes = n(), Impagos = sum(Impago),
+            `Impago observado (%)` = 100 * mean(Impago), .groups = "drop")
+un_mes <- tasas_estado[tasas_estado$Estado == "1 mes de atraso", ]
+revision_atraso <- evaluar_regla(d$PAY_0 >= 1, "Al menos 1 mes de atraso")
+list(d=d, X=X, Z=Z, P=P, nivel=nivel, res=res, decision=decision, tasas_estado=tasas_estado, revision_atraso=revision_atraso, cortes=cortes, entrena=entrena, prueba=prueba, p_holm=p_holm)
+})
+
+stopifnot(nrow(ana$d) == n, identical(ana$d$fila_csv, fila_csv),
+          isTRUE(all.equal(as.matrix(ana$d[continuas]), M, check.attributes = FALSE)))
+manova_tabla <- do.call(rbind, lapply(names(ana$res), function(k) {
+  a <- ana$res[[k]]
+  data.frame(Grupo = k, Pillai = a$pillai, Wilks = a$wilks,
+    p_Holm = ana$p_holm[k], Variacion_entre_pct = 100 * a$eta,
+    Variacion_nivel_pct = 100 * a$eta_nivel, Variacion_perfil_pct = 100 * a$eta_perfil,
+    Acierto_LDA_pct = 100 * a$acierto, Base_mayoritaria_pct = 100 * a$base,
+    Acierto_balanceado_pct = 100 * a$balanceado, p_Box = a$box$p, p_Wald = a$wald$p)
+}))
+acompanantes <- datos %>% mutate(Cupo = ana$d$cupo, Estado = ana$d$estado,
+                                Atraso = atraso) %>% group_by(Cupo) %>%
+  summarise(Clientes = n(), Edad_mediana = median(AGE),
+             Atraso_2mas_pct = 100 * mean(Atraso), .groups = "drop")
+medias_estado <- data.frame(ana$Z, Estado = ana$d$estado) %>%
+  pivot_longer(-Estado, names_to = "Variable", values_to = "Valor") %>%
+  group_by(Estado, Variable) %>% summarise(Media = mean(Valor), .groups = "drop")
+
+# Tres ejemplos informativos: selección sin mirar el impago.
+representante <- function(cond) {
+  ids <- which(cond)
+  if (!length(ids)) stop("No hay caso que satisfaga el criterio.")
+  # Cercano a la mediana del puntaje PF dentro del conjunto elegible.
+  ids[which.min(abs(score_pf[ids] - median(score_pf[ids])))]
+}
+idx_casos <- c(representante(atraso & !solo_c1 & !sel_pf),
+               representante(sel_pc != sel_pf),
+               representante(sel_pf & !atraso & sel_pc == sel_pf))
+stopifnot(!anyDuplicated(idx_casos))
+motivos <- c("A: atraso que el resumen de facturación deja fuera",
+             "B: cambia de selección al pasar de PCFA a PF",
+             "C: facturación alta compartida sin atraso de 2+ meses")
+casos <- data.frame(Caso = LETTERS[1:3], Fila_CSV = fila_csv[idx_casos],
+  Motivo = motivos, Cupo_NT = datos$LIMIT_BAL[idx_casos], PAY_0 = datos$PAY_0[idx_casos],
+  Factura_sep_NT = datos$BILL_AMT1[idx_casos], Abono_sep_NT = datos$PAY_AMT1[idx_casos],
+  Impago_observado = ifelse(impago[idx_casos], "Sí", "No"),
+  D2 = d2[idx_casos], Atipico = atipico[idx_casos],
+  C1 = pca$x[idx_casos, 1], C_facturacion = Cf[idx_casos], C_atraso = Ca[idx_casos],
+  Seleccion_C1 = solo_c1[idx_casos], Puntaje_PCFA = score_pc[idx_casos],
+  Puntaje_PF = score_pf[idx_casos], Seleccion_PCFA = sel_pc[idx_casos],
+  Seleccion_PF = sel_pf[idx_casos], Grupo_cupo = ana$d$cupo[idx_casos],
+  Grupo_estado = ana$d$estado[idx_casos], Nivel_MANOVA = ana$nivel[idx_casos])
+corregidas_numericas <- 0L
+decisiones_datos <- data.frame(
+  Tema = c("Filas y finitos", "Identificador", "Filas idénticas", "Educación", "Estado civil",
+           "Historial", "Facturas negativas", "Pagos cero", "Atípicos", "Valores numéricos", "Respuesta"),
+  Conteo = c(n, n, duplicadas, educ_corregida, mar_corregido,
+             sum(as.matrix(base[validas, estados]) <= 0), sum(rowSums(M[, facturas] < 0) > 0),
+             sum(rowSums(M[, pagos] == 0) > 0), sum(atipico), corregidas_numericas, n),
+  Decision = c(paste(sum(!validas), "filas excluidas por faltantes/no finitos"),
+    "Fila del CSV, excluye encabezado; no equivale a ID original",
+    "Conservar: igualdad de campos no demuestra error ni repetición de persona",
+    "0, 5 y 6 a Otros (4), agrupación operativa; no corregir al valor verdadero",
+    "0 a Otros (3), conservando incertidumbre de origen",
+    "Agrupar -2, -1 y 0 solo para el eje de atraso; MANOVA conserva los códigos",
+    "Conservar y usar logaritmo con signo en distancias y MANOVA",
+    "Conservar; un abono nulo no demuestra impago",
+    "Revisar, conservar; referencia chi-cuadrado aproximada al 99 %",
+    "No hay errores de montos verificados; no borrar ni winsorizar",
+    "Fuera de ajustes y elección de casos; solo contraste retrospectivo"))
+
+# Figuras compartidas por informe y presentación.
+g_varianza <- ggplot(reparto, aes(Componente, Porcentaje)) +
+  geom_col(fill = paleta[1]) + geom_line(aes(y = Acumulado), color = paleta[2]) +
+  geom_point(aes(y = Acumulado), color = paleta[2]) +
+  geom_hline(yintercept = 80, linetype = 2, color = "grey50") +
+  scale_x_continuous(breaks = seq_len(ncol(X))) +
+  labs(title = "Una componente deja gran parte del perfil fuera",
+       subtitle = "PCA mixto: barras individuales y línea acumulada", y = "Varianza (%)", x = "Componente")
+set.seed(20261203)
+ii <- sample(n, min(n, 5000))
+mapa <- data.frame(Cf = Cf, Ca = Ca, Atraso = ifelse(atraso, "2+ meses en septiembre", "Resto"))
+mapa_casos <- data.frame(Cf = Cf[idx_casos], Ca = Ca[idx_casos], Caso = LETTERS[1:3])
+g_mapa <- ggplot(mapa[ii, ], aes(Cf, Ca, color = Atraso)) +
+  geom_point(alpha = .25, size = .7) +
+  geom_vline(xintercept = umbral_fact, linetype = 2, color = "grey35") +
+  geom_hline(yintercept = umbral_atr, linetype = 2, color = "grey35") +
+  geom_point(data = mapa_casos, aes(Cf, Ca), inherit.aes = FALSE, color = "black", size = 3, shape = 21, fill = "#FFDC73") +
+  geom_text(data = mapa_casos, aes(Cf, Ca, label = Caso), inherit.aes = FALSE,
+            nudge_y = .5, color = "black", fontface = "bold", size = 5) +
+  scale_color_manual(values = c("2+ meses en septiembre" = paleta[2], "Resto" = paleta[1])) +
+  coord_cartesian(xlim = range(c(quantile(Cf, c(.005, .995)), Cf[idx_casos])),
+                  ylim = range(c(quantile(Ca, c(.005, .995)), Ca[idx_casos]))) +
+  labs(title = "Facturación y atraso describen dimensiones diferentes",
+       subtitle = "5.000 filas para dibujar; cortes p80 calculados con toda la base; A, B y C son las filas seguidas",
+       x = paste0("C", k_fact, ": facturación (", fmt(pct[k_fact]), " %)"),
+       y = paste0("C", k_atr, ": atraso (", fmt(pct[k_atr]), " %)"), color = NULL)
+g_comun <- ggplot(cargas_largas, aes(Comun, Variable, fill = Metodo)) +
+  geom_col(position = "dodge", width = .7) +
+  scale_fill_manual(values = c(PCFA = paleta[2], PF = paleta[1])) +
+  scale_x_continuous(limits = c(0, 100)) +
+  labs(title = "PCFA atribuye más varianza al componente compartido",
+       subtitle = "Un factor, nueve variables estandarizadas; parte propia = 100 % menos la barra",
+       x = "Parte común (%)", y = NULL, fill = NULL)
+g_puntajes <- ggplot(data.frame(PCFA = score_pc, PF = score_pf, Cambio = sel_pc != sel_pf),
+                      aes(PCFA, PF, color = Cambio)) +
+  geom_point(alpha = .3, size = .7) +
+  scale_color_manual(values = c(`FALSE` = "#A9BBC5", `TRUE` = paleta[2])) +
+  labs(title = "El método cambia algunos clientes del quintil superior",
+       subtitle = paste(sum(sel_pf & !sel_pc), "salen y", sum(sel_pc & !sel_pf), "entran al pasar de PCFA a PF"),
+       x = "Puntaje de componente PCFA", y = "Puntaje factorial PF", color = "Cambia")
+g_manova <- ggplot(medias_estado, aes(Variable, Media, color = Estado, group = Estado)) +
+  geom_hline(yintercept = 0, linetype = 2, color = "grey60") +
+  geom_line(linewidth = .8) + geom_point(size = 2.5) +
+  scale_color_manual(values = paleta) +
+  scale_x_discrete(labels = c(factura_previa = "Factura media\nabril-agosto", factura_sep = "Factura\nseptiembre",
+                             abono_previo = "Abono medio\nabril-agosto", abono_sep = "Abono\nseptiembre")) +
+  labs(title = "El estado de pago acompaña perfiles distintos de montos",
+       subtitle = "Promedios transformados y estandarizados; cero es la media global", x = NULL, y = "Media (z)", color = NULL)
+g_tasas <- ggplot(ana$tasas_estado, aes(Estado, `Impago observado (%)`)) +
+  geom_col(fill = paleta[1], width = .65) +
+  geom_text(aes(label = paste0(fmt(`Impago observado (%)`), " %")), vjust = -.6, size = 5) +
+  scale_x_discrete(labels = function(x) vapply(x, function(v) paste(strwrap(v, 16), collapse = "\n"), "")) +
+  scale_y_continuous(limits = c(0, 80)) +
+  labs(title = "El atraso observado orienta la prioridad de revisión",
+       subtitle = "Impago de octubre por estado registrado en septiembre de 2005", x = NULL, y = "Impago observado (%)")
+for (nm in c("varianza", "mapa", "comun", "puntajes", "manova", "tasas")) {
+  ggsave(file.path(salida, "figuras", paste0(nm, ".png")), get(paste0("g_", nm)),
+          width = 11, height = 6, dpi = 170, bg = "white")
+}
+
+# Auditoría de cifras: tablas completas, filas y controles de correspondencia.
+exportar <- function(x, nombre) write.csv(x, file.path(salida, "resultados", paste0(nombre, ".csv")),
+                                         row.names = FALSE, fileEncoding = "UTF-8")
+exportar(decisiones_datos, "01_decisiones_datos")
+exportar(reparto, "02_pca_varianza")
+exportar(data.frame(Variable = rownames(pca$rotation), pca$rotation[, 1:k80]), "03_pca_pesos")
+exportar(costo_pca, "04_pca_costo_clientes")
+exportar(cargas, "05_factorial_cargas_comun_propia")
+exportar(comparacion_fa, "06_factorial_comparacion")
+exportar(pares, "07_factorial_residuales")
+exportar(sensibilidad2, "08_dos_factores")
+exportar(manova_tabla, "09_manova")
+exportar(acompanantes, "10_acompanantes_cupo")
+exportar(ana$decision, "11_reglas_revision")
+exportar(ana$tasas_estado, "12_tasas_estado")
+exportar(casos, "13_casos_seguidos")
+exportar(kmo_tabla, "14_kmo")
+exportar(data.frame(Fila_CSV = fila_csv, C1 = pca$x[, 1], C_facturacion = Cf, C_atraso = Ca,
+                    PCFA = score_pc, PF = score_pf, Seleccion_PCFA = sel_pc, Seleccion_PF = sel_pf,
+                    PAY_0 = datos$PAY_0, D2 = d2, Impago = impago), "15_puntajes_clientes")
+exportar(as.data.frame.matrix(ana$res$estado$confusion), "16_confusion_estado")
+exportar(as.data.frame.matrix(ana$res$cupo$confusion), "17_confusion_cupo")
+writeLines(capture.output(sessionInfo()), file.path(salida, "resultados", "sessionInfo.txt"))
+met <- list(n = n, n_original = nrow(base), columnas_csv = ncol(base), excluidas = sum(!validas),
+  atipicos = sum(atipico), atipicos_solo_conjunto = sum(atipico & !extremo_uni),
+  corte_d2 = corte_d2, pct_c1 = pct[1], pct_plano = sum(pct[c(k_fact, k_atr)]),
+  k80 = k80, acum_k80 = acum[k80], k80_num = k80_num,
+  atraso_n = sum(atraso), atraso_fuera_c1 = sum(atraso & !solo_c1),
+  atraso_fuera_pf = sum(atraso & !sel_pf), cambios_salen = sum(sel_pc & !sel_pf),
+  cambios_entran = sum(!sel_pc & sel_pf), kmo14 = kmo14$MSA, kmo9 = kmo9$MSA,
+  impago_total = sum(impago), impago_pct = 100 * mean(impago),
+  impago_factor = 100 * mean(impago[sel_pf]), impago_resto = 100 * mean(impago[!sel_pf]),
+  manova = manova_tabla, factorial = comparacion_fa,
+  reglas = ana$decision, tasas = ana$tasas_estado, revision_ampliada = ana$revision_atraso,
+  pf2_comun_max = pf2_comun_max, pf2_valido = pf2_valido,
+  pf2_advertencias = pf2_advertencias, casos = casos)
+jsonlite::write_json(met, file.path(salida, "resultados", "metricas.json"),
+                      auto_unbox = TRUE, pretty = TRUE, digits = 12)
+message("Análisis completado: ", n, " filas y tres casos enlazados.")
+
+```
+
+<style>
+.main-container {max-width: 1160px;}
+body {font-size: 16px; line-height: 1.65; color: #243746;}
+h1,h2,h3 {color: #173B52;}
+h1 {margin-top: 2em; border-bottom: 2px solid #176B87; padding-bottom: .3em;}
+table {display: block; overflow-x: auto; max-width: 100%; margin: 1.4em 0; font-size: 13px;}
+th {background: #173B52; color: white; padding: 9px !important;}
+td {padding: 8px !important; vertical-align: top;}
+tr:nth-child(even) {background: #F0F5F7;}
+caption {font-weight: bold; color: #173B52; text-align: left;}
+blockquote {background: #F0F5F7; border-left: 5px solid #176B87; padding: 1em;}
+pre {font-size: 12px; max-height: none;}
+.resumen {background: #173B52; color: white; padding: 1.2em 1.5em; margin: 1.5em 0;}
+@media print {#TOC {display:none;} .toc-content {width:100%;} pre {white-space:pre-wrap;} h1 {break-before:page;}}
+</style>
+
+<div class="resumen">
+**La prioridad de revisión la orienta el atraso registrado.** El factor estable describe facturación. Entre quienes registran dos o más meses de atraso, el impago posterior observado es **`r fmt(ana$decision$'Impago entre seleccionados (%)'[2])` %**. Este diagnóstico organiza la revisión del banco y cuantifica sus omisiones; no estima qué cliente incumplirá en otro periodo.
+</div>
+
+# 1. El encargo
+
+El cliente es el área de cartera de un **banco taiwanés** que debe decidir a quién enviar primero a revisión de su situación crediticia. Una revisión significa consultar el historial y la información adicional de la persona. Los datos cubren abril a septiembre de 2005 y contienen el resultado de pago del mes siguiente. Los montos se expresan en **dólares taiwaneses (NT\$)**.
+
+La pregunta del primer y segundo corte se mantiene: **¿qué perfiles de cliente hay y cuáles conviene revisar primero?** El costo de equivocarse tiene dos caras: destinar capacidad a personas que no presentan el resultado observado y dejar fuera a personas que sí lo presentan. El archivo no incluye costos monetarios, ingresos ni capacidad de atención, por lo que no podemos valorar ese costo en dinero ni demostrar una política óptima.
+
+Entregamos un diagnóstico de esta cartera. El PCA resume perfiles; el factorial separa lo compartido de lo específico; el MANOVA contrasta grupos y su separación. El impago de octubre se incorpora solamente como contraste retrospectivo. No participa en componentes, factores, distancias, grupos ni selección de los casos ilustrativos.
+
+**Qué veo:** la base contiene `r fmt(n,0)` filas evaluables y `r fmt(sum(impago),0)` impagos posteriores (`r fmt(100*mean(impago),2)` %). **Qué significa:** el volumen de facturación y el resultado de pago responden preguntas diferentes. **Qué decide el banco:** ordenar la revisión con evidencia de historial y comprobar las omisiones antes de adoptar una regla.
+
+## Tres clientes que recorrerán todo el informe
+
+```{r casos-iniciales}
+tabla(casos[, c("Caso", "Fila_CSV", "Motivo", "Cupo_NT", "PAY_0", "Factura_sep_NT", "Abono_sep_NT")],
+      "Tres filas reales. Fila_CSV cuenta desde 1 después del encabezado; no es el identificador original.", 0)
+```
+
+El caso A muestra atraso fuera del resumen de facturación. El B cambia de selección entre PCFA y PF. El C muestra facturación elevada compartida sin atraso de dos o más meses en septiembre. Para cada condición elegimos un puntaje PF cercano a la mediana de su conjunto elegible; **no elegimos al mejor, al peor ni consultamos el impago para escogerlos**. Se sigue la misma posición verificada del CSV en todos los métodos.
+
+# 2. ¿Puedo confiar en los datos?
+
+## Qué entró, qué salió y qué se corrigió
+
+El CSV tiene **`r ncol(base)` columnas**, de las cuales `r length(explicativas)` son explicativas y una es la respuesta. **No conserva el ID original.** Se corrige así la descripción del segundo corte, que añadía una columna llamada `ID` con la posición de la fila. Los archivos tienen `r fmt(nrow(base),0)` filas iniciales, `r fmt(sum(!validas),0)` exclusiones por faltantes o no finitos y `r fmt(n,0)` filas finales.
+
+```{r tabla-decisiones-datos}
+tabla(decisiones_datos, "Registro de decisiones de datos y conteos recalculados.", 0)
+```
+
+Las recodificaciones de educación y estado civil **agrupan códigos sin documentar** y conservan la incertidumbre sobre su significado original. El PCA mixto utiliza esa agrupación, mientras que el MANOVA conserva por separado los códigos originales de pago. Las etiquetas “Sin actividad” (`PAY_0 = -2`) y “Crédito rotativo” (`PAY_0 = 0`) son etiquetas de trabajo heredadas de los ejercicios y necesitan confirmación del diccionario. `PAY_0 = -1` significa pago puntual y no demuestra pago total.
+
+Se elimina la interpretación del cociente entre abono y factura anterior como una “cobertura” contractual comprobada: las columnas no permiten reconstruir con certeza a qué factura se aplicó cada abono. Este final no usa ese cociente para priorizar clientes. La factura de septiembre dividida por el cupo describe utilización de saldo, sin convertirla en una capacidad o causa.
+
+No existe un acta de la sustentación del segundo corte entre las fuentes revisadas. Esta tabla corrige aspectos verificables en los archivos y no atribuye al docente comentarios verbales que no están registrados.
+
+## Los atípicos se estudian, se conservan y no se confunden con impagos
+
+Usamos las `r ncol(Mt)` medidas continuas del segundo corte. El límite se transforma con `log(x)`, los abonos con `log(1+x)`, las facturas con `signo(x) × log(1+|x|)` y la edad conserva su escala. Se recalcula Mahalanobis con la media y la covarianza de esas columnas. El umbral orientativo chi-cuadrado al 99 % es **`r fmt(corte_d2,2)`**.
+
+```{r tabla-atipicos}
+tabla(data.frame(Escala=c("Original", "Transformada"),
+  Sobre_umbral=c(sum(d2_crudo > corte_d2), sum(atipico)),
+  Mediana_D2=c(median(d2_crudo), median(d2)), Maximo_D2=c(max(d2_crudo),max(d2))),
+  "Cambiar la escala modifica la distancia; no corrige valores registrados.")
+tabla(casos[, c("Caso", "Fila_CSV", "D2", "Atipico")], "Las mismas filas en la revisión de datos.")
+```
+
+```{r qq-distancias, fig.height=5.5}
+pr <- seq(.005, .995, length.out=200)
+qq <- rbind(data.frame(Escala="Original", Teorica=qchisq(pr,ncol(M)), Observada=quantile(d2_crudo,pr)),
+            data.frame(Escala="Transformada", Teorica=qchisq(pr,ncol(M)), Observada=quantile(d2,pr)))
+ggplot(qq,aes(Teorica,Observada)) + geom_abline(slope=1,intercept=0,linetype=2) +
+  geom_point(color=paleta[1],size=1) + facet_wrap(~Escala,scales="free_y") +
+  labs(title="Las colas siguen limitando la referencia normal", x="Cuantil chi-cuadrado", y="Cuantil observado de D²")
+```
+
+**Qué veo:** `r fmt(sum(atipico),0)` filas superan la referencia transformada y `r fmt(sum(atipico & !extremo_uni),0)` lo hacen sin tener ninguna columna transformada a más de tres desviaciones estándar de su media. **Qué significa:** hay combinaciones raras que una revisión variable por variable omitiría; la referencia chi-cuadrado es aproximada porque las colas no se ajustan plenamente a normalidad. **Qué decide el banco:** revisar trazabilidad y conservar las filas mientras no se compruebe un error. Se corrigieron **`r corregidas_numericas` montos** y se eliminaron **`r sum(!validas)` filas**; recodificar o transformar no prueba que un valor original sea incorrecto.
+
+# 3. Lo más importante de componentes principales
+
+## Un número, un mapa y el perfil completo
+
+Se reproducen los dos PCA del segundo corte. El numérico usa `r length(continuas)` medidas y necesita `r k80_num` componentes para superar el 80 % de su varianza. El PCA mixto añade educación ordinal, los seis estados de atraso y las indicadoras de sexo y estado civil, para un total de **`r ncol(X)` columnas**. No contiene respuesta ni número de fila. Ambos centran y estandarizan las columnas originales, **sin logaritmos**, para mantener el criterio anterior. Las transformaciones se reservan a las distancias y al MANOVA.
+
+```{r pca-varianza}
+tabla(reparto, "Varianza de cada componente del PCA mixto y acumulación.")
+g_varianza
+```
+
+**Qué veo:** C1 conserva **`r fmt(pct[1])` %**, el plano de facturación y atraso conserva **`r fmt(sum(pct[c(k_fact,k_atr)]))` %** y se necesitan **`r k80` componentes** para superar el 80 % (`r fmt(acum[k80])` %). **Qué significa:** dos ejes facilitan la lectura, pero no representan la mayoría del detalle de estas `r ncol(X)` columnas. **Qué decide el banco:** usar el plano para explorar y consultar las dimensiones adicionales antes de revisar una persona.
+
+La estandarización iguala el peso por columna, no por variable original: sexo aporta dos columnas y estado civil tres. Esas indicadoras suman uno y generan dependencias lineales, por lo que las últimas componentes tienen varianza prácticamente nula. El porcentaje de los PCA numérico y mixto se refiere a totales de varianza diferentes. Ninguno de los dos porcentajes mide capacidad para anticipar impago.
+
+## Qué mide cada componente conservada
+
+```{r pesos-pca}
+tabla(data.frame(Variable=rownames(pca$rotation), pca$rotation[,1:k80]),
+      "Pesos sobre columnas estandarizadas. El signo se orienta de forma reproducible.", 3)
+```
+
+```{r nombres-pca, results='asis', echo=FALSE}
+nombres_componentes <- c("Volumen de facturación", "Historial de atraso",
+  "Soltería y menor edad frente a matrimonio", "Contraste de sexo registrado",
+  "Volumen de abonos", "Otros estados civiles y menor educación codificada",
+  "Otros estados civiles y mayor educación codificada", "Atraso reciente frente a antiguo",
+  "Abono de mayo frente a otros abonos", "Abono de abril frente a junio y julio",
+  "Abonos de abril y junio frente a agosto y mayo")
+for(k in seq_len(k80)) {
+  w <- pca$rotation[,k]; top <- head(order(abs(w),decreasing=TRUE),4)
+  nombre <- nombres_componentes[k]
+  cat("\n\n**C", k, " · ", nombre, " (", fmt(pct[k]), " %).** Pesos principales: ",
+      paste(paste0("`",names(w)[top],"` = ",fmt(w[top],3)),collapse="; "),
+      ". Para el banco, esta dimensión añade diferencias que el eje de facturación omite; se conserva como contexto del perfil, sin atribuirle capacidad de pago.\n",sep="")
+}
+```
+
+Los nombres de componentes secundarias describen las variables que más pesan y sus signos. No se interpretan como capacidades personales. El mapa usa C`r k_fact`, que crece con las facturas, y C`r k_atr`, que crece con el historial de atraso.
+
+## A quién deja fuera un único resumen: el costo en clientes
+
+Para hacer concreta la pérdida, simulamos **una regla descriptiva específica**: revisar el 20 % con mayor C1. Se fijan exactamente `r fmt(sum(solo_c1),0)` plazas y se desempatan puntajes por la fila del CSV. Se cuenta cuántos clientes con dos o más meses de atraso en septiembre quedarían fuera. El estado de pago ya está registrado y no es el impago futuro.
+
+```{r costo-pca}
+tabla(costo_pca, "Consecuencias de priorizar solo el quintil superior de C1.",0)
+tabla(casos[,c("Caso","Fila_CSV","C1","C_atraso","Seleccion_C1","PAY_0")],
+      "Los mismos casos en el resumen y en el eje que recupera el atraso.",3)
+```
+
+**Qué veo:** la regla de C1 deja fuera **`r fmt(sum(atraso & !solo_c1),0)` de `r fmt(sum(atraso),0)`** clientes con atraso de dos o más meses, equivalentes al **`r fmt(100*mean(!solo_c1[atraso]))` %** de ese grupo. El caso A está entre ellos. **Qué significa:** tener facturación alta no equivale a acumular atraso. **Qué decide el banco:** consultar el historial directamente y no usar el volumen de facturación como filtro único. Este costo pertenece a la regla del quintil superior; no es una pérdida inevitable de toda aplicación del PCA.
+
+## Mapa con un corte útil para el banco
+
+```{r mapa-pca, fig.height=7}
+g_mapa
+```
+
+El color distingue el estado registrado de septiembre y las líneas marcan el percentil 80 de ambos ejes. Se dibuja una muestra reproducible de `r min(n,5000)` filas y los tres casos; los ajustes, umbrales y conteos usan las `r fmt(n,0)` filas. El encuadre muestra el 99 % central más los casos señalados; los extremos fuera del encuadre se conservan en los cálculos.
+
+**Qué veo:** A combina C1 = `r fmt(casos$C1[1],2)` con un eje de atraso de `r fmt(casos$C_atraso[1],2)`; C combina facturación alta con **PAY_0 = `r casos$PAY_0[3]`**. **Qué significa:** dos posiciones distintas pueden confundirse si se informa solo el volumen de facturación. **Qué decide el banco:** leer ambos ejes y contrastar el estado individual.
+
+# 4. ¿Qué hay detrás? Factorial con PCFA y PF
+
+## Qué variables sostienen el comportamiento compartido
+
+Se retoman las nueve variables del factorial completo: cupo, edad, las seis facturas y el abono de abril (`PAY_AMT6`). Se trabaja con correlaciones, equivalente a estandarizar las columnas. La selección heredada elevó el KMO global de **`r fmt(kmo14$MSA,3)`** a **`r fmt(kmo9$MSA,3)`** al retirar los otros cinco abonos. Eso favorece el bloque compartido de facturas; no demuestra que esos cinco abonos sean irrelevantes para la decisión de cartera. Por eso siguen presentes en el PCA y en los resúmenes de MANOVA.
+
+```{r kmo-tabla}
+tabla(kmo_tabla,"KMO/MSA de las variables. NA indica que la variable no está en el conjunto de nueve.",3)
+tabla(cargas,"Un factor: carga y reparto de varianza en ambos métodos.",3)
+```
+
+**Qué veo:** en PF, las cargas de las facturas van de `r fmt(min(L_pf[facturas]),3)` a `r fmt(max(L_pf[facturas]),3)` y tienen el mismo signo. La edad tiene una parte propia de **`r fmt(100*(1-L_pf['AGE']^2))` %**. **Qué significa:** el nombre sostenido por las cargas es **“volumen de facturación compartido entre meses”**. Edad, cupo y el abono de abril no constituyen juntos una capacidad latente demostrada. **Qué decide el banco:** usar el factor para describir ese volumen y consultar aparte las variables con alta parte propia.
+
+## Parte común y parte propia: comparación gráfica obligatoria
+
+```{r comun-propia, fig.height=6}
+g_comun
+```
+
+Para un factor, la parte común de cada variable es la carga al cuadrado y la parte propia es uno menos esa cantidad. En PCFA ese reparto es una aproximación a partir del componente retenido: **no prueba que toda la varianza sea común**. La extracción por componentes parte de la diagonal unitaria y no separa previamente unicidades, lo que tiende a atribuir más al bloque compartido que PF.
+
+**Qué veo:** PCFA atribuye en promedio **`r fmt(comparacion_fa$Comun_media_pct[1])` %** a lo común y PF **`r fmt(comparacion_fa$Comun_media_pct[2])` %**. La mayor inflación aparece en `r cargas$Variable[which.max(cargas$Comun_PCFA_pct-cargas$Comun_PF_pct)]`, con **`r fmt(max(cargas$Comun_PCFA_pct-cargas$Comun_PF_pct))` puntos porcentuales**. **Qué significa:** “más común” depende del método y no equivale a un mejor modelo. **Qué decide el banco:** comprobar también las correlaciones reproducidas y la estabilidad de la selección.
+
+## Cuál reproduce mejor las correlaciones
+
+```{r ajuste-factorial}
+tabla(comparacion_fa,"Misma dimensión y mismas filas; ML se conserva como contraste del aporte anterior.",4)
+tabla(head(pares,8),"Parejas con mayores errores absolutos de reproducción en PF.",4)
+```
+
+El RMSR es la raíz del promedio de residuos al cuadrado entre todas las parejas distintas de variables. No incluye la diagonal. El error máximo es el residuo más grande de una sola pareja y no tiene por qué favorecer al mismo método.
+
+**Qué veo:** PF obtiene RMSR **`r fmt(comparacion_fa$RMSR[2],4)`**, frente a **`r fmt(comparacion_fa$RMSR[1],4)`** de PCFA; ML obtiene `r fmt(comparacion_fa$RMSR[3],4)`. PCFA sí tiene menor error máximo (`r fmt(comparacion_fa$Error_maximo[1],4)` frente a `r fmt(comparacion_fa$Error_maximo[2],4)`). **Qué significa:** PF reproduce mejor el conjunto de correlaciones, aunque no todas las parejas individualmente. **Qué decide el banco:** elegir **PF con una dimensión** para describir la facturación compartida. La elección responde a separar lo común de lo propio y al menor error global; no pretende identificar impagos. Respecto al aporte anterior, que usaba ML confirmado por PF, el final explicita PF por esta comparación y mantiene ML como sensibilidad.
+
+## Cuántos casos cambian según el método
+
+PCFA usa el puntaje del componente sobre las nueve columnas estandarizadas. PF usa puntajes de regresión `Z R⁻¹ L`. Se orientan ambos hacia mayor facturación y se comparan sus `r fmt(sum(sel_pf),0)` mayores valores. **Los puntajes tienen escalas distintas**, por lo que se comparan pertenencias al quintil y no igualdad numérica de puntajes.
+
+```{r cambios-factorial}
+g_puntajes
+tabla(casos[,c("Caso","Fila_CSV","Puntaje_PCFA","Puntaje_PF","Seleccion_PCFA","Seleccion_PF")],
+      "Las mismas filas en los dos métodos factoriales.",3)
+```
+
+**Qué veo:** al pasar de PCFA a PF salen **`r fmt(sum(sel_pc & !sel_pf),0)`** clientes y entran **`r fmt(sum(!sel_pc & sel_pf),0)`**. Son **`r fmt(sum(sel_pc != sel_pf),0)` personas con pertenencia distinta**; no deben confundirse los reemplazos con ese total. B pasa de `r ifelse(casos$Seleccion_PCFA[2],'dentro','fuera')` a `r ifelse(casos$Seleccion_PF[2],'dentro','fuera')`. **Qué significa:** una clasificación cerca del corte puede depender de la extracción aunque el comportamiento general se mantenga. **Qué decide el banco:** informar el método y no dar a ese corte una interpretación contractual o de riesgo.
+
+En el quintil PF, el impago observado es **`r fmt(100*mean(impago[sel_pf]))` %**, frente a **`r fmt(100*mean(impago[!sel_pf]))` %** en el resto. Además, quedan fuera **`r fmt(sum(atraso & !sel_pf),0)`** personas con atraso de dos o más meses. El caso A vuelve a quedar fuera. El factor no sostiene usar facturación alta como criterio principal de riesgo.
+
+## Por qué no damos un nombre firme a un segundo factor
+
+```{r sensibilidad-factorial}
+tabla(sensibilidad2,"Exploración con dos dimensiones y oblimin. La solución PF presenta problemas y no se adopta.",3)
+tabla(data.frame(Solucion="PF, dos factores", Maximo_comun=pf2_comun_max,
+                 Admisible=pf2_valido, Advertencia=paste(pf2_advertencias,collapse="; ")),
+      "Diagnóstico de la solución adicional.",4)
+```
+
+El segundo eje no se sostiene como un comportamiento estable entre extracciones. En esta ejecución PF produce un **caso ultra-Heywood** y una comunalidad máxima de **`r fmt(pf2_comun_max,3)`**, incompatible con un reparto admisible si supera uno; el algoritmo también alcanza el límite de iteración. Las cargas de esa solución se muestran como diagnóstico fallido y **no se interpretan como factores válidos**. No se fuerza un nombre como “capacidad del cliente”. Se conserva un factor admisible.
+
+# 5. ¿Los grupos son distintos? MANOVA
+
+## Los grupos y las cuatro respuestas
+
+Se incorpora el MANOVA de Ana con los mismos cálculos y semilla `20261203`. Se comparan **por separado** los cuatro grupos de cupo y los cinco estados de pago de septiembre. Los cuartiles de cupo se calculan antes de cualquier exclusión y sus límites son `r paste(fmt(ana$cortes,0),collapse=', ')` NT\$. Los empates no se dividen.
+
+Las respuestas son factura media de abril a agosto, factura de septiembre, abono medio de abril a agosto y abono de septiembre. Se transforman con logaritmo con signo para facturas y `log(1+x)` para abonos, y se estandarizan. Cupo, estado de pago e impago **no son respuestas**. La hipótesis nula plantea igualdad de los vectores de medias entre grupos y la alternativa permite alguna diferencia. Se usa Pillai como referencia principal, Wilks como contraste y Holm para los dos MANOVA principales.
+
+Se distingue **nivel**, promedio de las cuatro respuestas z de cada persona, y **perfil**, desviaciones de esas cuatro medidas respecto a su propio nivel. Como las cuatro desviaciones suman cero, la prueba de perfil usa tres contrastes independientes. El tamaño descriptivo del perfil se calcula sobre las cuatro columnas centradas.
+
+```{r resultados-manova}
+mostrar_manova <- manova_tabla
+mostrar_manova$p_Holm <- fp(mostrar_manova$p_Holm)
+mostrar_manova$p_Box <- fp(mostrar_manova$p_Box)
+mostrar_manova$p_Wald <- fp(mostrar_manova$p_Wald)
+tabla(mostrar_manova,"Diferencias, magnitudes y separación: son preguntas distintas.",3)
+g_manova
+```
+
+## ¿Es real? Evidencia y supuestos
+
+**Qué veo:** ambos contrastes Pillai ajustados tienen p `r fp(max(ana$p_holm))`. Box también tiene p `r fp(max(vapply(ana$res,function(a)a$box$p,numeric(1))))`, y la comprobación Wald con una covarianza por grupo conserva evidencia de diferencias (p `r fp(max(vapply(ana$res,function(a)a$wald$p,numeric(1))))`). Los ceros numéricos de los CSV son subdesbordamiento computacional, no probabilidad exactamente cero. **Qué significa:** la igualdad de promedios resulta poco compatible con esta base, pero las matrices de covarianza difieren y las colas se apartan de la normalidad. **Qué decide el banco:** apoyar la lectura en magnitud y superposición, sin tratar el valor p clásico como evidencia suficiente ni exacta bajo todos los supuestos.
+
+La independencia se supone por fila, pero no puede verificarse por cliente al faltar el ID original. Pillai no corrige por completo covarianzas distintas ni garantiza robustez con tamaños desiguales. Wald es una comprobación asintótica que depende de muestras grandes e independencia.
+
+## ¿Es grande? Proporción entre grupos
+
+El tamaño se calcula como **suma de cuadrados entre grupos / suma de cuadrados total**, en las cuatro respuestas estandarizadas. `1 − Wilks` no se interpreta como porcentaje literal de toda la varianza. Tampoco se restan los índices de nivel y perfil como si fueran piezas aditivas.
+
+**Qué veo:** el cupo se asocia con **`r fmt(manova_tabla$Variacion_entre_pct[1])` %** de la variación conjunta y el estado de pago con **`r fmt(manova_tabla$Variacion_entre_pct[2])` %**. En el perfil centrado son `r fmt(manova_tabla$Variacion_perfil_pct[1])` % y `r fmt(manova_tabla$Variacion_perfil_pct[2])` %, respectivamente. **Qué significa:** el estado contiene diferencias de nivel y también de composición, mientras que el cupo deja gran parte de las diferencias individuales dentro de cada grupo. **Qué decide el banco:** usar el cupo como contexto y dar más atención al historial registrado, sin asumir que todos los miembros se comportan como la media de su grupo.
+
+```{r sensibilidad-manova}
+tabla(do.call(rbind,lapply(names(ana$res),function(k) {
+ a<-ana$res[[k]]
+ data.frame(Grupo=k,Escala=c("Original estandarizada","Transformada estandarizada"),
+            Variacion_entre_pct=100*c(a$crudo$eta,a$eta))
+})),"La magnitud depende de la escala de los montos.",2)
+```
+
+La transformación cambia el objeto comparado: estos porcentajes no son propiedades independientes de la escala de medición.
+
+## ¿Separa a las personas?
+
+Se reserva cerca del 30 % de las filas, estratificando por el cruce de cupo y estado. La LDA se ajusta con el 70 % restante. Centro y desviación usados en esa evaluación se calculan solo con el entrenamiento. Su tarea es **reconocer un grupo ya registrado** a partir de los montos, para diagnosticar superposición. No es un modelo de impago ni ofrece pronósticos al banco.
+
+```{r confusion-manova}
+tabla(data.frame(Real=rownames(ana$res$estado$confusion), as.data.frame.matrix(ana$res$estado$confusion),check.names=FALSE),
+      "Estado registrado frente a asignación LDA en las filas reservadas.",0)
+```
+
+**Qué veo:** el acierto de cupo es **`r fmt(100*ana$res$cupo$acierto)` %** frente a **`r fmt(100*ana$res$cupo$base)` %** de la regla mayoritaria. En estado es **`r fmt(100*ana$res$estado$acierto)` %** frente a **`r fmt(100*ana$res$estado$base)` %**. Al dar igual peso a cada estado, el acierto baja a **`r fmt(100*ana$res$estado$balanceado)` %**. **Qué significa:** aun con medias diferentes, hay superposición considerable; los grupos pequeños pueden quedar mal reconocidos. **Qué decide el banco:** consultar el estado conocido de la persona y no sustituirlo por una asignación inferida de sus montos.
+
+## Qué otra variable viaja con el grupo
+
+```{r acompanantes-manova}
+tabla(acompanantes,"Edad y atraso acompañan al cupo; no se interpretan como efectos causales.",2)
+tabla(casos[,c("Caso","Fila_CSV","Grupo_cupo","Grupo_estado","Nivel_MANOVA","Impago_observado")],
+      "Las mismas tres filas en los grupos. El resultado posterior se muestra solo como contraste.",3)
+```
+
+**Qué veo:** entre grupos de cupo, las medianas de edad van de `r min(acompanantes$Edad_mediana)` a `r max(acompanantes$Edad_mediana)` años y las proporciones con atraso de dos o más meses van de `r fmt(min(acompanantes$Atraso_2mas_pct))` % a `r fmt(max(acompanantes$Atraso_2mas_pct))` %. **Qué significa:** edad y estado de pago acompañan al cupo. Estos modelos separados no ajustan uno manteniendo fijo el otro. **Qué decide el banco:** no atribuir al cupo por sí solo las diferencias observadas. A, B y C pertenecen al mismo segmento de cupo y a estados distintos, un ejemplo concreto de heterogeneidad dentro del segmento.
+
+# 6. Lo que no sabemos todavía
+
+- **Causas:** los registros son observacionales. No se identifica si el cupo, el atraso o una intervención produce un cambio en el impago. El factor de facturación no demuestra solvencia, ingresos ni capacidad de pago.
+- **Información ausente:** no hay ingresos, empleo, otras deudas, costos de revisión, capacidad del banco ni respuesta a intervenciones. No se puede calcular rentabilidad de una revisión o una política óptima.
+- **Ámbito:** solo hay esta cartera taiwanesa y el periodo de 2005. No se ha verificado transferencia a Colombia, a clientes nuevos ni a la cartera actual.
+- **Unidad de observación:** el CSV carece del identificador original. Las `r fmt(duplicadas,0)` filas idénticas en explicativas no permiten demostrar duplicación de personas ni independencia.
+- **Medición:** las etiquetas de `PAY_0=-2` y `PAY_0=0` son provisionales. Educación y estado civil incluyen códigos agrupados sin reconstruir su valor verdadero. Un abono no se asigna con certeza a una factura específica.
+- **Métodos:** el PCA mixto da peso por columna y no por concepto; sus dos ejes dejan fuera `r fmt(100-sum(pct[c(k_fact,k_atr)]))` % de varianza. La selección factorial favorece el bloque de facturas; el segundo factor PF falla. Mahalanobis y MANOVA conservan límites por colas y heterogeneidad de covarianzas.
+- **Decisiones:** las reglas se contrastan retrospectivamente en la misma cartera y tienen tamaños de revisión diferentes. La reserva LDA evalúa reconocimiento de grupos, no valida una regla de impago en otro periodo. Falta evaluar las prioridades fuera de esta muestra antes de aplicarlas.
+
+**Qué veo:** A presenta un atraso que los resúmenes omiten, B cambia por el método y C muestra facturación alta sin el mismo estado de atraso. **Qué significa:** ni el volumen ni una pertenencia de grupo determinan la situación individual. **Qué decide el banco:** solicitar la información faltante y revisar la persona antes de una decisión contractual.
+
+# 7. Lo que le recomendamos
+
+## Tres decisiones con su cifra
+
+```{r evidencia-recomendaciones}
+tabla(ana$decision,"Consecuencias observadas de dos reglas con coberturas diferentes.",2)
+tabla(ana$revision_atraso,"Escenario ampliado de revisión por atraso registrado.",2)
+tabla(ana$tasas_estado,"El resultado de octubre solo contrasta el diagnóstico de septiembre.",2)
+g_tasas
+```
+
+1. **Dar prioridad de revisión a quienes registran dos o más meses de atraso.** Son **`r fmt(sum(atraso),0)` clientes**, con **`r fmt(ana$decision$'Impago entre seleccionados (%)'[2])` %** de impago posterior observado (`r fmt(ana$decision$'Seleccionados con impago'[2],0)` personas). El caso A entraría aunque su facturación sea baja en los resúmenes. Esta prioridad sigue dejando **`r fmt(ana$decision$'Impagos fuera de revisión'[2],0)` impagos** fuera y contiene **`r fmt(ana$decision$'Seleccionados sin impago'[2],0)` personas sin impago posterior**: el atraso no equivale al resultado.
+
+2. **Añadir una segunda cola con un mes de atraso, sujeta a capacidad de revisión.** Ese grupo tiene **`r fmt(ana$tasas_estado$'Impago observado (%)'[4])` %** de impago observado. Reunir al menos un mes de atraso amplía la revisión a **`r fmt(ana$revision_atraso$Seleccionados,0)` clientes**, incluye **`r fmt(ana$revision_atraso$'Seleccionados con impago',0)` impagos (`r fmt(ana$revision_atraso$'Impagos capturados (%)')` % del total)** y deja fuera **`r fmt(ana$revision_atraso$'Impagos fuera de revisión',0)`**. La cifra permite al banco comparar su capacidad real con el volumen propuesto; no demuestra cuántos impagos evitaría.
+
+3. **Usar PF y el mapa para describir y revisar casos, sin filtrar el riesgo solo por facturación o cupo.** El quintil PF deja fuera **`r fmt(sum(atraso & !sel_pf),0)`** clientes con dos o más meses de atraso y su impago observado es **`r fmt(100*mean(impago[sel_pf]))` %**, frente a `r fmt(100*mean(impago[!sel_pf]))` % en el resto. Cambiar PCFA por PF altera **`r fmt(sum(sel_pc != sel_pf),0)` pertenencias**. Revisar únicamente cupo bajo dejaría fuera **`r fmt(ana$decision$'Impagos fuera de revisión'[1],0)` impagos**. B y C sirven para consultar la estabilidad y el historial individual, no para etiquetarlos por su facturación.
+
+**Qué veo:** las prioridades cuentan tanto a quienes entran como a quienes quedan fuera. **Qué significa:** la concentración observada de impagos permite ordenar trabajo, pero no demuestra causalidad ni desempeño futuro. **Qué decide el banco:** discutir estas dos colas con su capacidad operativa y validar en otro periodo antes de llevarlas a producción.
+
+## Cierre de los mismos tres casos
+
+```{r cierre-casos}
+tabla(data.frame(Caso=casos$Caso,Fila_CSV=casos$Fila_CSV,
+                 Prioridad_2mas=atraso[idx_casos],Cola_1mes=datos$PAY_0[idx_casos]==1,
+                 Seleccion_C1=solo_c1[idx_casos],Seleccion_PF=sel_pf[idx_casos],
+                 Impago_observado=casos$Impago_observado),
+      "Trazabilidad final: misma fila, resúmenes distintos y decisión explícita.",0)
+```
+
+Estos ejemplos ilustran límites y cambios de método. Las tasas y conteos de las recomendaciones se calcularon con toda la base, no con los tres casos.
+
+# Anexo A. Reproducibilidad y fuentes
+
+Este documento integra el segundo corte y los aportes registrados en los commits `61bb28e`, `abd8857` y `e877e60`. El historial completo revisado y la correspondencia de la rúbrica están en `FUENTES_Y_RUBRICA.md`. El antecedente de correspondencias ayuda a describir cómo viajan cupo y estado de pago; no sustituye el contraste MANOVA exigido en este corte.
+
+El `.Rmd` contiene el cálculo completo y puede tejerse desde su carpeta dentro del repositorio. Solo lee `DATASET/datos_credit.csv` y, si están, contrasta categorías con las exportaciones del segundo corte. Genera tablas auditables en `resultados/` y figuras en `figuras/`. Los números de la presentación salen de `resultados/metricas.json` y las mismas tablas. La fecha de preparación no representa una fecha de envío a Moodle.
+
+```{r sesion}
+sessionInfo()
+```
+
+# Anexo B. Código completo de los cálculos
+
+El bloque siguiente es el mismo que se ejecutó para producir las cifras del documento, mostrado completo y sin plegado. Las figuras y tablas de las secciones también muestran su código.
+
+```{r codigo-completo, ref.label='calculos', eval=FALSE, echo=TRUE, include=TRUE}
+```
