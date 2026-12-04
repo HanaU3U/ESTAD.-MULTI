@@ -1,6 +1,6 @@
 ---
-title: "¿El cupo y el estado de pago distinguen a los clientes?"
-subtitle: "Dos análisis MANOVA: tamaño de las diferencias, perfiles y decisiones"
+title: "¿Qué clientes deberían pasar por un análisis de riesgo?"
+subtitle: "Cupo y estado de pago: evidencia para orientar la revisión del banco"
 author: |
   Juan Pablo Mosquera Marin - 20221020026
   Ana Laura Morcote Chacon - 20221020010
@@ -63,11 +63,13 @@ blockquote { background: #f1f6fa; border-left: 4px solid #0072B2; font-size: 16p
 
 # 1. Qué necesita saber el banco
 
-El banco quiere orientar la revisión de su cartera. Comparamos, **por separado**, los cuatro grupos de cupo y los cinco estados de pago de septiembre. La pregunta es si sus clientes difieren en facturación y abonos, y si esas diferencias bastan para tomar decisiones individuales.
+**Pregunta de análisis: ¿qué clientes deberían pasar por un análisis de riesgo?** El banco necesita identificar perfiles que conviene revisar con mayor atención. Pasar por ese análisis significa examinar la situación del cliente; no significa afirmar que incumplirá ni rechazarlo automáticamente.
+
+Comparamos, **por separado**, los cuatro grupos de cupo y los cinco estados de pago de septiembre. El MANOVA muestra si tienen distintos perfiles de facturación y abonos. Después, el impago observado permite valorar qué grupos concentran casos y cuántos quedarían fuera de revisión. **El MANOVA por sí solo no determina quién dejará de pagar.**
 
 Seguimos las preguntas de las secciones 1 a 11 del ejemplo de clase: **¿hay diferencias?, ¿son grandes?, ¿separan a las personas?** También distinguimos el nivel general del perfil y contamos los errores de una decisión basada solo en el grupo.
 
-Este es un diagnóstico de los clientes observados en 2005. Tener más facturación o pagar montos mayores no significa, por sí solo, ser mejor cliente ni tener más riesgo.
+La respuesta se concreta en cuatro recomendaciones al final: a quién dar prioridad, a quién incluir después y qué características no bastan para decidir. Este es un diagnóstico de los clientes observados en 2005. Tener más facturación o pagar montos mayores no significa, por sí solo, ser mejor cliente ni tener más riesgo.
 
 # 2. Datos y grupos
 
@@ -318,7 +320,7 @@ imprimir_analisis <- function(a, clave, titulo) {
       "**: ", fmt(rango[j], 2), " desviaciones estándar; **", as.character(medias_z$Grupo[which.max(valores)]),
       "** tiene el promedio mayor y **", as.character(medias_z$Grupo[which.min(valores)]), "** el menor. ",
       "**Qué significa:** los grupos tienen distinto volumen relativo en esa medida. ",
-      "**Qué decide el banco:** describir cada segmento sin atribuir ese promedio a todos sus clientes.\n\n", sep = "")
+      "**Qué decide el banco:** usar el perfil como contexto para el análisis de riesgo, sin enviar o excluir a una persona solo por el promedio de su grupo.\n\n", sep = "")
 
   cat("\n\n## ¿Hay diferencias y qué tan grandes son?\n\n")
   tabla(data.frame(Prueba = c("Pillai (principal)", "Wilks (referencia)"),
@@ -343,7 +345,7 @@ imprimir_analisis <- function(a, clave, titulo) {
       "; el grupo se asocia con **", fmt(100 * a$eta), " %** de la variación estandarizada. ",
       "El **", fmt(100 * (1 - a$eta)), " %** queda dentro de los grupos. ",
       "**Qué significa:** un valor p pequeño no indica que todos los grupos sean distintos entre sí ni que estén separados. ",
-      "**Qué decide el banco:** valorar la magnitud y los errores individuales antes de usar la categoría.\n\n", sep = "")
+      "**Qué decide el banco:** no convertir una diferencia estadística en una regla de revisión; primero debe contrastarla con los impagos y las omisiones de la sección 8.\n\n", sep = "")
 
   cat("\n\n## ¿Cambia el nivel o también el perfil?\n\n")
   perfil <- data.frame(P, Grupo = g, check.names = FALSE) %>%
@@ -400,7 +402,7 @@ imprimir_analisis <- function(a, clave, titulo) {
       " puntos porcentuales**. El promedio de aciertos dando el mismo peso a cada grupo es **",
       fmt(100 * a$balanceado), " %** (la regla mayoritaria tendría ", fmt(100 / nlevels(g)),
       " %). **Qué significa:** la separación debe evaluarse también en los grupos pequeños. ",
-      "**Qué decide el banco:** no usar el acierto global como permiso para clasificar automáticamente a cada cliente.\n\n", sep = "")
+      "**Qué decide el banco:** consultar el estado de pago registrado al priorizar la revisión; estos aciertos no indican qué tan bien se predice el impago.\n\n", sep = "")
   peor <- which.min(a$recall)
   cat("El grupo más difícil es **", names(a$recall)[peor], "**: solo se reconoce correctamente al **",
       fmt(100 * a$recall[peor]), " %** de sus clientes.\n\n", sep = "")
@@ -424,7 +426,7 @@ imprimir_analisis <- function(a, clave, titulo) {
 imprimir_analisis(res$cupo, "cupo", "el cupo")
 ```
 
-**Lectura del cupo:** el cambio no es una subida igual en las cuatro medidas. Los abonos destacan relativamente más en cupos altos y la facturación destaca relativamente más en cupos bajos. La asociación conjunta es reducida: el cupo describe solo una pequeña parte de las diferencias individuales en esta escala.
+**Lectura del cupo:** el cambio no es una subida igual en las cuatro medidas. Los abonos destacan relativamente más en cupos altos y la facturación destaca relativamente más en cupos bajos. La asociación conjunta es reducida: el cupo describe solo una pequeña parte de las diferencias individuales en esta escala. Para decidir quién pasa a análisis de riesgo, el cupo aporta contexto, pero este resultado no justifica revisar únicamente cupos bajos ni descartar los altos.
 
 # 5. MANOVA por estado de pago de septiembre
 
@@ -524,9 +526,9 @@ La edad también cambia entre segmentos: la proporción de su variación entre g
 
 **Para el banco:** las diferencias observadas no pueden atribuirse únicamente al nombre del grupo. Los modelos no ajustan por edad, cupo, educación, ingresos ni otras características. El ingreso no está disponible en esta base.
 
-# 8. Qué pasaría si el banco decidiera solo por el grupo
+# 8. A quién enviar a análisis de riesgo y a quién se dejaría fuera
 
-Ahora usamos el **impago observado al mes siguiente**, únicamente para contar consecuencias retrospectivas. No entra al MANOVA ni al clasificador de grupos. “Seleccionar” significa enviar a revisión, no negar crédito.
+Ahora usamos el **impago observado al mes siguiente**, únicamente para contar consecuencias retrospectivas. No entra al MANOVA ni al clasificador de grupos. “Seleccionar” significa enviar a análisis de riesgo, no negar crédito. Los grupos se conocen en septiembre; el impago posterior se utiliza aquí para evaluar la selección, no para decidir anticipadamente quién entra.
 
 Se comparan dos reglas sencillas: revisar a todos los clientes con cupo bajo o revisar a todos los que tienen 2+ meses de atraso en septiembre. Tienen coberturas distintas: no son una comparación con igual presupuesto.
 
@@ -544,18 +546,27 @@ evaluar_regla <- function(sel, nombre) {
              `Impago entre seleccionados (%)` = 100 * mean(y[s]), check.names = FALSE)
 }
 decision <- bind_rows(Map(evaluar_regla, reglas, names(reglas)))
+tasas_estado <- data.frame(Estado = d$estado, Impago = impago) %>%
+  filter(!is.na(Impago)) %>% group_by(Estado) %>%
+  summarise(Clientes = n(), Impagos = sum(Impago),
+            `Impago observado (%)` = 100 * mean(Impago), .groups = "drop")
+un_mes <- tasas_estado[tasas_estado$Estado == "1 mes de atraso", ]
+revision_atraso <- evaluar_regla(d$PAY_0 >= 1, "Al menos 1 mes de atraso")
 ```
 
 ```{r tabla-decisiones, results='asis'}
 tabla(decision[, c(1, 3:6)], "Cuántas personas entran y cuántas quedan fuera.", 0)
 tabla(decision[, c(1, 7:8)], "Cobertura de impagos y concentración entre seleccionados.")
+tabla(tasas_estado, "Impago observado por estado: evidencia para ordenar la revisión.")
 ```
 
 **Qué veo:** de `r fmt(sum(!is.na(impago)), 0)` clientes con resultado conocido, `r fmt(sum(impago, na.rm = TRUE), 0)` incumplen (`r fmt(100 * mean(impago, na.rm = TRUE))` %). La regla de cupo bajo deja fuera **`r fmt(decision$'Impagos fuera de revisión'[1], 0)` impagos**; la de 2+ meses deja fuera **`r fmt(decision$'Impagos fuera de revisión'[2], 0)`**.
 
 **Qué significa:** una categoría puede concentrar impagos y aun así omitir muchos casos. Los seleccionados sin impago no prueban que toda revisión sea inútil: solo muestran que el grupo no equivale al resultado.
 
-**Qué decide el banco:** usar estas cifras para dimensionar la revisión y sus omisiones. Antes de elegir una política faltan el costo de revisar, la capacidad del equipo y una validación en otro periodo. Este ejercicio no estima cuántos impagos evitaría una intervención.
+**Qué decide el banco:** proponer una revisión prioritaria de los clientes con 2+ meses de atraso e incluir también a quienes llevan 1 mes: en este último grupo incumple el **`r fmt(un_mes$'Impago observado (%)')` %**. Al reunir ambos grupos, entrarían **`r fmt(revision_atraso$Seleccionados, 0)` clientes** y se incluirían **`r fmt(revision_atraso$'Seleccionados con impago', 0)` impagos**, equivalentes al **`r fmt(revision_atraso$'Impagos capturados (%)')` %** de los observados. Aun así, quedarían fuera **`r fmt(revision_atraso$'Impagos fuera de revisión', 0)`**.
+
+Esta es una propuesta de prioridad basada en la concentración observada, no una política óptima ya demostrada. Antes de aplicarla faltan el costo de revisar, la capacidad del equipo y una validación en otro periodo. Este ejercicio no estima cuántos impagos evitaría una intervención.
 
 # 9. Tres filas reales que muestran los límites
 
@@ -589,7 +600,7 @@ tabla(casos, "Casos ilustrativos; la fila de datos comienza en 1 después del en
 
 Estos casos se seleccionan por el error que ilustran y por tener un nivel cercano a la mediana de su conjunto elegible. No estiman tasas: esas se calcularon con todos los clientes. Para seguirlos en PCA y factorial, debe verificarse la correspondencia de filas con las bases de esos análisis; **el número de fila no se debe presentar como ID original**.
 
-# 10. Respuesta para llevar al informe final
+# 10. Conclusiones: qué clientes deberían pasar por un análisis de riesgo
 
 ```{r resumen-final, results='asis'}
 resumen <- bind_rows(lapply(names(res), function(k) {
@@ -608,7 +619,21 @@ tabla(resumen, "Las mismas cuatro respuestas permiten comparar las dos segmentac
 
 **Estado de pago.** Se asocia con **`r fmt(100 * res$estado$eta)` %** de la variación estandarizada. El acierto al reconocer el estado es **`r fmt(100 * res$estado$acierto)` %**, frente a **`r fmt(100 * res$estado$base)` %** de decir siempre el estado mayoritario. La tabla de errores muestra qué estados se confunden.
 
-**Decisión sustentada.** Para la sección principal del informe se propone el estado de pago, porque conecta directamente con la revisión de cartera. La regla de 2+ meses reúne `r fmt(decision$Seleccionados[2], 0)` clientes y captura **`r fmt(decision$'Impagos capturados (%)'[2])` %** de los impagos observados; deja **`r fmt(decision$'Impagos fuera de revisión'[2], 0)`** fuera. El análisis por cupo puede quedar como contraste. Esta elección responde al encargo, no a escoger el menor valor p.
+## 1. Dar prioridad a los perfiles con 2 o más meses de atraso
+
+**Se le recomienda al banco dar prioridad de análisis de riesgo a los clientes con 2+ meses de atraso en septiembre.** En este grupo, **`r fmt(decision$'Impago entre seleccionados (%)'[2])` %** incumple al mes siguiente, frente al **`r fmt(100 * mean(impago, na.rm = TRUE))` %** de toda la base. Son **`r fmt(decision$Seleccionados[2], 0)` clientes** para revisar. El MANOVA aporta contexto: su perfil combina facturación relativamente alta con abonos relativamente bajos. La prioridad se sustenta en el impago observado, no solo en que las medias sean diferentes.
+
+## 2. Incluir también a los perfiles con un mes de atraso
+
+**Se le recomienda al banco incluir a los clientes con 1 mes de atraso en un segundo nivel de revisión.** Son **`r fmt(un_mes$Clientes, 0)` clientes**, de los cuales **`r fmt(un_mes$Impagos, 0)`** incumplen: **`r fmt(un_mes$'Impago observado (%)')` %**. Revisar solo los atrasos de 2+ meses dejaría estos casos fuera. Este orden es una propuesta inicial; la capacidad y el costo de revisión deben definir cómo llevarla a la práctica.
+
+## 3. No usar el cupo bajo como criterio único de selección
+
+**Se le recomienda al banco considerar el cupo como información complementaria, no como filtro único para enviar clientes a análisis de riesgo.** Revisar a todos los de cupo bajo incluiría **`r fmt(decision$'Seleccionados sin impago'[1], 0)` clientes sin impago** y dejaría fuera **`r fmt(decision$'Impagos fuera de revisión'[1], 0)` con impago**. Además, el cupo se asocia con solo **`r fmt(100 * res$cupo$eta)` %** de la variación estandarizada analizada. Un cupo bajo no demuestra incumplimiento y uno alto no demuestra que el cliente pueda quedar exento de revisión.
+
+## 4. No descartar clientes por sus montos o por no registrar atraso
+
+**La facturación, los abonos y las categorías estudiadas no demuestran ser suficientes, por sí solos, para determinar si un cliente no pagará.** Incluso revisando a todos los que tienen al menos 1 mes de atraso, quedarían fuera **`r fmt(revision_atraso$'Impagos fuera de revisión', 0)` impagos**, el **`r fmt(100 - revision_atraso$'Impagos capturados (%)')` %** del total. Por ello, se le recomienda al banco mantener una vía de evaluación para el resto de clientes y contrastar su historial con información de capacidad de pago que esta base no contiene. Los resultados de LDA reconocen grupos; no validan una predicción de impago individual.
 
 # 11. Límites y fuentes
 
@@ -632,6 +657,9 @@ ALCANCE: Este archivo es el estudio MANOVA preparatorio. Se modificó únicament
 Ejercicios/manova.Rmd. No es el informe integrador ni la presentación final.
 FUENTE_DE_REQUISITOS: material_clase/ENTREGA_FINAL_EM_GUIA_Y_RUBRICA.html.
 REFERENCIA_MANOVA: solo secciones 1 a 11 de material_clase/MANOVA_Estrato.html.
+PREGUNTA_RECTORA_CONFIRMADA_POR_USUARIO: ¿Qué clientes deberían pasar por un análisis
+de riesgo? Seleccionar significa revisar, no afirmar impago ni rechazar crédito.
+GRAFICAS: conservar salida HTML con figuras separadas y consecutivas, sin selector.
 
 YA_RESUELTO:
 - Dos MANOVA separados: cuartiles de LIMIT_BAL y cinco categorías de PAY_0.
@@ -641,6 +669,11 @@ YA_RESUELTO:
 - Pillai/Wilks, tamaños por sumas de cuadrados, nivel/perfil, Box, QQ, sensibilidad
   a escala original y Wald heterocedástico; LDA 70/30 sin usar prueba al estandarizar.
 - Variables acompañantes, errores de dos reglas, tres filas ilustrativas y límites.
+- Tasas observadas por los cinco estados y cobertura de revisar PAY_0>=1.
+- Cuatro recomendaciones explícitas en sección 10: prioridad PAY_0>=2; segundo
+  nivel PAY_0==1; no usar cupo bajo como filtro único; no eximir al resto por sus
+  montos o por no registrar atraso. Son propuestas retrospectivas, no predicciones
+  ni política óptima validada. Mantener las cifras calculadas y las omisiones.
 - Factorial III está resuelto según el usuario en
   Ejercicios/Analisis_Factorial_Completo_III.Rmd. Reutilizar; no rehacer por defecto.
   Atención al integrar: ese archivo concluye con ML estandarizado confirmado por PF;
@@ -650,8 +683,9 @@ YA_RESUELTO:
 
 PENDIENTES_DEL_INFORME (estado: por integrar/verificar; no afirmar que no existen
 en otros archivos, pues no se auditó todo el repositorio):
-1. Encargo: identificar cliente, decisión y costo de equivocarse. Vender diagnóstico,
-   no predicción. Reutilizar caso de negocio del primer corte.
+1. Encargo: conservar pregunta rectora confirmada arriba, identificar cliente y
+   precisar costo de equivocarse. Vender diagnóstico, no predicción. Reutilizar
+   caso de negocio del primer corte sin cambiar el objetivo de revisión de riesgo.
 2. Datos: integrar tabla CORREGIDA de decisiones del segundo corte; cifras de
    inclusiones/exclusiones, atípicos examinados y correcciones justificadas.
    Recuperar observaciones reales de la sustentación; no inventar retroalimentación.
@@ -674,7 +708,8 @@ en otros archivos, pues no se auditó todo el repositorio):
 7. Límites concretos: contexto Taiwán 2005, ausencia de ingreso/costos/intervenciones,
    independencia no verificable sin ID, covarianzas distintas, colas, semántica de
    PAY_0=-2/0 pendiente de confirmar, falta de validación externa.
-8. Redactar TRES decisiones finales, cada una con cifra calculada y alcance. Las
+8. Integrar las recomendaciones de la sección 10 con PCA/factorial y condensarlas
+   en TRES decisiones del informe final, cada una con cifra calculada y alcance. Las
    reglas retrospectivas de aquí tienen distinto presupuesto; no llamarlas mejores
    políticas por precisión sola. No proponer aprobación/rechazo automático.
 9. Toda cifra narrativa debe salir del código ejecutado (preferir inline R).
